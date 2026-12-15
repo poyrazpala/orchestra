@@ -1,3 +1,5 @@
+import importlib.machinery
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -25,6 +27,15 @@ if pathlib.Path(sys.argv[0]).name == "codex":
         pathlib.Path("planner-args").write_text(json.dumps(args))
         fixture = pathlib.Path("planner-result")
         output = fixture.read_text() if fixture.exists() else json.dumps({"tasks": [{"id": "incele", "prompt": "Dosyaları incele"}]})
+    elif model == "supervisor":
+        output = os.environ["TEST_REVIEW"]
+    elif model == "ui":
+        assert "--json" in args
+        print(json.dumps({"type": "item.completed", "item": {
+            "type": "mcp_tool_call", "server": "cua_repl", "tool": "js",
+            "status": os.environ.get("TEST_UI_STATUS", "failed"),
+        }}))
+        output = "UI_OK\\nSettings visible"
     elif "fail-me" in prompt:
         sys.exit(42)
     else:
@@ -143,6 +154,72 @@ class TerminalFlow(unittest.TestCase):
     def role_plan(self, assignments, tasks, *flags):
         (self.workspace / "planner-result").write_text(json.dumps({"tasks": tasks}))
         return self.invoke("plan", str(self.plan), "Repo incele", "--role-models", json.dumps(assignments), *flags)
+
+    def supervised_plan(self):
+        chef = {"provider": "codex", "model": "supervisor", "effort": "high"}
+        worker = {"provider": "codex", "model": "worker"}
+        result = self.role_plan({"chef": chef, "reasoning": worker}, [
+            {"id": "first", "role": "reasoning", "prompt": "Inspect"},
+            {"id": "next", "role": "reasoning", "prompt": "Explain", "depends_on": ["first"]},
+        ])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(self.plan.read_text())["chef"], chef)
+        args = json.loads((self.workspace / "planner-args").read_text())
+        self.assertEqual(args[args.index("--model") + 1], "supervisor")
+        self.assertIn('model_reasoning_effort="high"', args)
+
+    def test_overriding_planner_keeps_chef_and_ui_role_out_of_fallback(self):
+        chef = {"provider": "codex", "model": "supervisor", "effort": "high"}
+        result = self.role_plan({"chef": chef}, [
+            {"id": "ui", "role": "computer_use", "prompt": "Inspect", "fallback_eligible": True},
+        ], "--model", "explicit", "--antigravity-fallback")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        plan = json.loads(self.plan.read_text())
+        self.assertEqual(plan["chef"], chef)
+        self.assertEqual(plan["tasks"][0]["provider"], "codex")
+        args = json.loads((self.workspace / "planner-args").read_text())
+        self.assertEqual(args[args.index("--model") + 1], "explicit")
+        self.assertNotIn('model_reasoning_effort="high"', args)
+        preview = self.invoke("run", str(self.plan), "--dry-run")
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        self.assertIn("Chef  codex/supervisor", preview.stdout)
+        self.assertFalse((self.workspace / ".orkestra").exists())
+
+    def test_chef_approval_releases_dependent_task(self):
+        self.supervised_plan()
+        self.env["TEST_REVIEW"] = json.dumps({"approved": True, "feedback": "Verified"})
+        result = self.invoke("run", str(self.plan))
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        for task in self.summary()["tasks"].values():
+            self.assertTrue(task["review"]["approved"])
+            self.assertEqual(task["status"], "success")
+
+    def test_chef_rejection_blocks_dependent_task(self):
+        self.supervised_plan()
+        self.env["TEST_REVIEW"] = json.dumps({"approved": False, "feedback": "Missing evidence"})
+        result = self.invoke("run", str(self.plan))
+        self.assertEqual(result.returncode, 1)
+        tasks = self.summary()["tasks"]
+        self.assertIn("Missing evidence", tasks["first"]["detail"])
+        self.assertEqual(tasks["next"]["status"], "blocked")
+
+    def test_invalid_chef_response_cannot_approve(self):
+        self.supervised_plan()
+        self.env["TEST_REVIEW"] = '{"approved":"false","feedback":"missing"}'
+        self.assertEqual(self.invoke("run", str(self.plan)).returncode, 1)
+        self.assertEqual(self.summary()["tasks"]["next"]["status"], "blocked")
+
+    def test_computer_use_requires_tool_success_even_if_agent_claims_success(self):
+        self.save([{"id": "ui", "role": "computer_use", "provider": "codex",
+                    "model": "ui", "prompt": "Check settings"}])
+        failed = self.invoke("run", str(self.plan))
+        self.assertEqual(failed.returncode, 1)
+        self.assertIn("cua_repl", failed.stdout)
+        self.env["TEST_UI_STATUS"] = "completed"
+        passed = self.invoke("run", str(self.plan))
+        self.assertEqual(passed.returncode, 0, passed.stderr + passed.stdout)
+        path, = self.workspace.glob(".orkestra/runs/*/ui.txt")
+        self.assertEqual(path.read_text(), "Settings visible")
 
     def test_role_models_apply_to_matching_tasks_and_preview(self):
         selected = {"provider": "antigravity", "model": "gemini-test", "effort": "high"}
@@ -422,3 +499,61 @@ class TerminalFlow(unittest.TestCase):
         run = self.invoke("run", str(self.plan))
         self.assertEqual(run.returncode, 1, run.stderr + run.stdout)
         self.assertIn("Free usage limit reached.", self.summary()["tasks"]["impl"]["detail"])
+
+
+class RoleAndTaskRules(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, str(CLI.parent))
+        try:
+            loader = importlib.machinery.SourceFileLoader("orkestra_under_test", str(CLI))
+            spec = importlib.util.spec_from_loader(loader.name, loader)
+            cls.orkestra = importlib.util.module_from_spec(spec)
+            loader.exec_module(cls.orkestra)
+        finally:
+            sys.path.remove(str(CLI.parent))
+
+    def validate_task(self, **fields):
+        task = {"id": "task", "prompt": "Do the work", "provider": "codex", "model": "gpt-6.2-astra"}
+        task.update(fields)
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            return self.orkestra.validate({"tasks": [task]}, workspace / "task.json")
+
+    def test_parse_role_models_accepts_chef_and_computer_use_for_codex(self):
+        assignments = {
+            "chef": {"provider": "codex", "model": "chef-test"},
+            "computer_use": {"provider": "codex", "model": "computer-test"},
+        }
+        self.assertEqual(
+            self.orkestra.parse_role_models(json.dumps(assignments)),
+            assignments,
+        )
+
+    def test_parse_role_models_rejects_non_codex_chef_and_computer_use(self):
+        selections = {
+            "antigravity": {"provider": "antigravity", "model": "gemini-test"},
+            "opencode": {"provider": "opencode", "model": "opencode/big-pickle"},
+        }
+        for role in ("chef", "computer_use"):
+            for provider, selection in selections.items():
+                with self.subTest(role=role, provider=provider):
+                    with self.assertRaises(ValueError):
+                        self.orkestra.parse_role_models(json.dumps({role: selection}))
+
+    def test_validate_rejects_chef_task_role(self):
+        with self.assertRaises(ValueError):
+            self.validate_task(role="chef")
+
+    def test_validate_rejects_non_codex_computer_use_task(self):
+        for selection in (
+            {"provider": "antigravity", "model": "gemini-test"},
+            {"provider": "opencode", "model": "opencode/big-pickle"},
+        ):
+            with self.subTest(selection=selection):
+                with self.assertRaises(ValueError):
+                    self.validate_task(role="computer_use", **selection)
+
+    def test_validate_accepts_codex_computer_use_task(self):
+        _, tasks = self.validate_task(role="computer_use")
+        self.assertEqual((tasks[0]["role"], tasks[0]["provider"]), ("computer_use", "codex"))

@@ -9,12 +9,22 @@ Apply model assignments to tasks in the current conversation bidirectionally acr
 
 | Role | Work |
 | --- | --- |
+| `chef` | Optional Codex-only supervisor for all agents |
 | `reasoning` | Analysis, ideation, and evaluating options |
 | `execution` | Implementation, editing, and other hands-on work |
 | `debugging` | Diagnosing bugs and failures |
 | `testing` | Running tests and verifying behavior |
 | `research` | Finding, checking, and synthesizing sources |
 | `image_generation` | Creating or editing images with an image-generation tool |
+| `computer_use` | Optional Codex-only role for work in an interactive interface |
+
+## Chef Supervision
+
+When assigned, Chef acts as the senior engineer supervising all participating agents. Have Chef assign tasks, determine dependencies, and set acceptance criteria before agents begin. Give Chef each result and its evidence to review before dependent tasks start or the result is delivered. If Chef requests corrections, return the work to the responsible agent and have Chef review the revised result. User instructions and permissions take precedence over Chef decisions.
+
+## Computer Use
+
+Use `computer_use` only when the selected Codex session has an interactive UI tool. Sequence all work on the same screen and verify the outcome in the interface before reporting completion. CLI plans require a successful call to the `cua_repl` MCP `js` tool and a verified result.
 
 ## Independent Profiles & Host Routing
 

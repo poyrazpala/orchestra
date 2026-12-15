@@ -35,13 +35,15 @@ fn submitted_texts(operations: &mut tokio::sync::mpsc::UnboundedReceiver<Op>) ->
         .collect()
 }
 
-const ROLES: [&str; 6] = [
+const ROLES: [&str; 8] = [
+    "Chef",
     "Reasoning",
     "Execution",
     "Debugging",
     "Testing",
     "Research",
     "Image Generation",
+    "Computer Use",
 ];
 
 fn panel_is_open(chat: &ChatWidget) -> bool {
@@ -55,8 +57,8 @@ fn press_down(chat: &mut ChatWidget, times: usize) {
     }
 }
 
-/// Item positions on the role screen: six roles, then Kaydet.
-const SAVE_DOWNS: usize = 6;
+/// Item positions on the role screen: eight roles, then Kaydet.
+const SAVE_DOWNS: usize = ROLES.len();
 
 /// Type a command in the composer and press Enter once like a user.
 fn submit_composer_command(chat: &mut ChatWidget, text: &str) {
@@ -82,7 +84,7 @@ async fn bare_orchestra_opens_assignment_screen_without_workflow_actions() {
     let popup = render_bottom_popup(&chat, /*width*/ 100);
     assert!(panel_is_open(&chat), "{popup}");
     assert!(popup.contains("Rol modelleri"), "{popup}");
-    assert!(popup.contains("› 1. Reasoning"), "{popup}");
+    assert!(popup.contains("› 1. Chef"), "{popup}");
     assert!(popup.contains("Atanmadı"), "{popup}");
     assert!(popup.contains("Kaydet"), "{popup}");
     assert!(popup.contains("Research"), "{popup}");
@@ -99,12 +101,12 @@ async fn bare_orchestra_opens_assignment_screen_without_workflow_actions() {
 async fn arrow_keys_move_between_roles_and_save_only() {
     let (mut chat, _events, _operations) = chat_with_thread().await;
     chat.open_orchestra_panel(None);
-    press_down(&mut chat, 5);
+    press_down(&mut chat, 7);
     let popup = render_bottom_popup(&chat, 100);
-    assert!(popup.contains("› 6. Image Generation"), "{popup}");
+    assert!(popup.contains("› 8. Computer Use"), "{popup}");
     press_down(&mut chat, 1);
     let popup = render_bottom_popup(&chat, 100);
-    assert!(popup.contains("› 7. Kaydet"), "{popup}");
+    assert!(popup.contains("› 9. Kaydet"), "{popup}");
 }
 
 #[tokio::test]
@@ -206,13 +208,13 @@ async fn role_selection_persists_effort_until_changed_or_cleared() {
         orchestra_events(&mut events).pop().expect("picker event")
     };
     chat.open_orchestra_panel(None);
-    let E::Providers(draft, role) = press(&mut chat, '1') else {
+    let E::Providers(draft, role) = press(&mut chat, '2') else {
         panic!("expected role")
     };
     let models: Vec<CatalogModel> =
         serde_json::from_str(r#"[{"model":"example","efforts":["medium","high"]}]"#).unwrap();
     chat.handle_orchestra_panel_event(E::Models(draft, role, Provider::Codex, models.into()));
-    for key in ['1', '3', '7'] {
+    for key in ['1', '3', '9'] {
         let next = press(&mut chat, key);
         chat.handle_orchestra_panel_event(next);
     }
@@ -222,7 +224,7 @@ async fn role_selection_persists_effort_until_changed_or_cleared() {
     );
     chat.open_orchestra_panel(None);
     assert!(render_bottom_popup(&chat, 100).contains("example"));
-    for key in ['1', '3', '7'] {
+    for key in ['2', '3', '9'] {
         let next = press(&mut chat, key);
         chat.handle_orchestra_panel_event(next);
     }
@@ -372,7 +374,7 @@ async fn opencode_is_enabled_only_for_execution_and_assigns_without_effort_step(
 
     // Reasoning role disables OpenCode CLI.
     chat.open_orchestra_panel(None);
-    let providers_event = press(&mut chat, '1');
+    let providers_event = press(&mut chat, '2');
     chat.handle_orchestra_panel_event(providers_event);
     let reasoning_popup = render_bottom_popup(&chat, 100);
     assert!(reasoning_popup.contains("OpenCode CLI"), "{reasoning_popup}");
@@ -383,7 +385,7 @@ async fn opencode_is_enabled_only_for_execution_and_assigns_without_effort_step(
 
     // Execution role enables OpenCode CLI and disables Antigravity CLI.
     chat.open_orchestra_panel(None);
-    let E::Providers(draft, role) = press(&mut chat, '2') else {
+    let E::Providers(draft, role) = press(&mut chat, '3') else {
         panic!("expected execution role")
     };
     chat.handle_orchestra_panel_event(E::Providers(draft.clone(), role));
@@ -409,7 +411,7 @@ async fn opencode_is_enabled_only_for_execution_and_assigns_without_effort_step(
     );
     assert!(!role_popup.contains("big-pickle · varsayılan"), "{role_popup}");
 
-    let save = press(&mut chat, '7');
+    let save = press(&mut chat, '9');
     chat.handle_orchestra_panel_event(save);
     assert_eq!(
         chat.orchestra_roles_json().as_deref(),
@@ -435,5 +437,23 @@ async fn invalid_opencode_profile_entries_are_rejected() {
         r#"{"execution":{"provider":"opencode","model":"opencode/big-pickle","effort":"high"}}"#,
     )
     .unwrap();
+    assert_eq!(chat.orchestra_roles_json(), None);
+}
+
+#[tokio::test]
+async fn chef_and_computer_use_route_work_without_starting_a_plan() {
+    let (mut chat, _events, _operations) = chat_with_thread().await;
+    let profile = chat.config.codex_home.join("orchestra-role-models.json");
+    let json = r#"{"chef":{"provider":"codex","model":"lead"},"computer_use":{"provider":"codex","model":"ui"}}"#;
+    std::fs::write(&profile, json).unwrap();
+    let mut items = Vec::new();
+    chat.append_orchestra_profile("Arayüzü incele", &mut items);
+    let [UserInput::Text { text, .. }] = items.as_slice() else {
+        panic!("expected one routing instruction");
+    };
+    assert!(text.contains(json));
+    assert!(text.contains("kıdemli mühendis"));
+    assert!(text.contains("gerçek arayüz aracı"));
+    std::fs::write(profile, json.replace("codex", "antigravity")).unwrap();
     assert_eq!(chat.orchestra_roles_json(), None);
 }

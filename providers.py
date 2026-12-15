@@ -272,6 +272,22 @@ def run_task(task: dict, workspace: Path, prompt: str) -> str:
     raise RuntimeError(f"Bilinmeyen sağlayıcı: {provider}")
 
 
+def _used_ui(events: str) -> bool:
+    for line in events.splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(event, dict) or event.get("type") != "item.completed":
+            continue
+        item = event.get("item")
+        if (isinstance(item, dict) and item.get("type") == "mcp_tool_call"
+                and item.get("server") == "cua_repl" and item.get("tool") == "js"
+                and item.get("status") == "completed" and not item.get("error")):
+            return True
+    return False
+
+
 def _run_codex(task: dict, workspace: Path, prompt: str) -> str:
     with tempfile.TemporaryDirectory(prefix="orchestra-codex-") as temporary:
         final_message = Path(temporary) / "response.txt"
@@ -284,6 +300,9 @@ def _run_codex(task: dict, workspace: Path, prompt: str) -> str:
         ]
         if task.get("effort"):
             args.extend(["-c", f'model_reasoning_effort={json.dumps(task["effort"])}'])
+        computer_use = task.get("role") == "computer_use"
+        if computer_use:
+            args.append("--json")
         result = _invoke([*args, "-"], cwd=workspace, prompt=prompt)
         if result.returncode:
             raise _process_error(result)
@@ -293,6 +312,11 @@ def _run_codex(task: dict, workspace: Path, prompt: str) -> str:
             raise RuntimeError("Codex sonuç dosyası okunamadı.") from error
         if not response:
             raise RuntimeError("Codex boş sonuç döndürdü.")
+        if computer_use:
+            status, _, observation = response.partition("\n")
+            if not _used_ui(result.stdout) or status.strip() != "UI_OK" or not observation.strip():
+                raise RuntimeError("Computer Use için başarılı cua_repl çağrısı ve doğrulama gerekli. " + response[:500])
+            return observation.strip()
         return response
 
 

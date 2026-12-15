@@ -20,10 +20,10 @@ Clone the repository and run the commands below from the repository root (Python
 ./orkestra run plan.json -j 2
 ```
 
-- `plan` inspects the workspace read-only while breaking your goal into subtasks. By default it targets the current directory; pass `--workspace DIR` to target another project. Planning defaults to `gpt-6.2-astra`, uses your saved `reasoning` Codex role when `--role-models` is supplied, and can always be overridden with `--model MODEL`. Use `./orkestra new sample.json` to generate a starter plan.
+- `plan` inspects the workspace read-only while breaking your goal into subtasks. It targets the current directory by default. Pass `--workspace DIR` to target another project. With `--role-models`, planner model precedence is `--model MODEL`, saved `chef`, saved Codex `reasoning`, then `gpt-6.2-astra`. A saved Chef assignment is recorded in the plan's top-level `chef` field. Use `./orkestra new sample.json` to generate a starter plan.
 - `configure` interactively edits each task's provider and model (press Enter to keep the current value).
 - `run --dry-run` previews task routing, read/write mode, dependencies, and Antigravity file inputs without invoking any model.
-- `run` saves task outputs and a `summary.json` under `.orkestra/runs/` next to the plan file.
+- `run` saves task outputs and a `summary.json` under `.orkestra/runs/` next to the plan file. If the plan specifies a Chef, each task result waits for Chef approval before dependent tasks can start or the result can be delivered. A rejection marks the task as failed and blocks its dependents. Retrying requires a new run.
 
 ## Native `/orchestra` Command in Codex
 
@@ -34,7 +34,7 @@ Build the patched local Codex CLI (based on Codex `0.173.0`) to get a native `/o
 ./codex-orchestra
 ```
 
-Type `/orchestra` and press Enter inside Codex to open the role-model panel. Assign providers, models, and reasoning effort to **Reasoning**, **Execution**, **Debugging**, **Testing**, **Research**, and **Image Generation**. Navigate with arrow keys, press Enter to select, and Esc to close. Rust panel sources live in `native/`. `./codex-orchestra` opens the Orchestra directory by default; pass `-C DIR` to open another project.
+Type `/orchestra` and press Enter inside Codex to open the role-model panel. From top to bottom, the eight roles are **Chef**, **Reasoning**, **Execution**, **Debugging**, **Testing**, **Research**, **Image Generation**, and **Computer Use**. Navigate with arrow keys, press Enter to select, and Esc to close. Rust panel sources live in `native/`. `./codex-orchestra` opens the Orchestra directory by default. Pass `-C DIR` to open another project.
 
 ### Persistent Role Models & Provider Scope
 
@@ -43,10 +43,15 @@ Choose a role, then pick a provider, model, and effort level. Model catalogs are
 | Provider | CLI | Supported Roles | Notes |
 | --- | --- | --- | --- |
 | **Codex CLI** (`codex`) | `codex exec` | All roles | Supports read-only and workspace-write tasks plus effort selection |
-| **Antigravity CLI** (`agy`) | `agy -p` | All except `execution` | Plan/read-only mode; disabled for file-writing execution |
+| **Antigravity CLI** (`agy`) | `agy -p` | `reasoning`, `debugging`, `testing`, `research`, `image_generation` | Plan/read-only mode |
 | **OpenCode CLI** (`opencode`) | `opencode run` | `execution` only | Lists models from `opencode models` with no effort prompt; supports file editing (`--auto`) |
 
 Selecting **Kaydet** (Save) persists your role assignments to Codex user settings and applies them to future sessions. To clear a role, open it, choose **Atamayı kaldır**, and save. Any explicit model specified in a prompt overrides the saved role assignment.
+
+**Chef** and **Computer Use** are optional, Codex-only roles.
+
+- In a conversation, an assigned Chef supervises all agents as the senior engineer. Chef assigns tasks, defines dependencies and acceptance criteria, reviews every result and its evidence before dependent work or delivery, and sends results back for correction when needed. User instructions and permissions take precedence over Chef decisions.
+- Computer Use requires access to an interactive UI tool. Work on the same screen runs sequentially, and the agent verifies the result in the interface.
 
 ### Auto-Pause on `/model`
 
@@ -125,6 +130,8 @@ Reload with `source ~/.zshrc`, then run `codex` or `codex-orchestra` inside any 
 - `effort`: optional reasoning effort supported by the selected provider and model (not supported for `opencode`; optional for Antigravity models whose display name already pins an effort).
 - `write`: set `true` for tasks that edit workspace files (supported by `codex` and `opencode`; write tasks run exclusively without concurrent siblings).
 - `files`: Antigravity-only list of workspace-relative files copied into an isolated temporary directory for read-only review.
-- `role`: optional role tag (`reasoning`, `execution`, `debugging`, `testing`, `research`, `image_generation`). Tasks using `opencode` with a `role` must use `execution`.
+- `role`: optional task role tag (`reasoning`, `execution`, `debugging`, `testing`, `research`, `image_generation`, `computer_use`). Tasks using `opencode` with a `role` must use `execution`. The supervisor is configured separately in the plan's top-level `chef` field.
+
+A `computer_use` task requires Codex, a successful call to the `cua_repl` MCP `js` tool, and a result verified in the interface.
 
 Independent read-only tasks run up to 2 at a time by default; override concurrency with `-j N`.

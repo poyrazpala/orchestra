@@ -38,6 +38,7 @@ pub(crate) enum OrchestraPanelEvent {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Role {
+    Chef,
     Reasoning,
     Execution,
     Debugging,
@@ -45,11 +46,15 @@ pub(crate) enum Role {
     Research,
     #[serde(rename = "image_generation")]
     ImageGeneration,
+    #[serde(rename = "computer_use")]
+    ComputerUse,
 }
 
 impl Role {
     fn label(self) -> &'static str {
         match self {
+            Self::Chef => "Chef",
+            Self::ComputerUse => "Computer Use",
             Self::Reasoning => "Reasoning",
             Self::Execution => "Execution",
             Self::Debugging => "Debugging",
@@ -201,6 +206,7 @@ impl ChatWidget {
                 || a.effort
                     .as_ref()
                     .is_some_and(|e| e.trim().is_empty() || e.chars().any(char::is_control))
+                || (matches!(role, Role::Chef | Role::ComputerUse) && a.provider != Provider::Codex)
                 || (a.provider == Provider::OpenCode
                     && (*role != Role::Execution || a.effort.is_some()))
         }) {
@@ -245,6 +251,7 @@ impl ChatWidget {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn orchestra_roles_json(&self) -> Option<String> {
         if self.is_orchestra_paused() {
             return None;
@@ -287,7 +294,21 @@ impl ChatWidget {
         {
             return;
         }
-        let Some(roles) = self.orchestra_roles_json() else {
+        if self.is_orchestra_paused() {
+            return;
+        }
+        let Ok(assignments) = self.read_orchestra_roles() else {
+            return;
+        };
+        if assignments.is_empty() {
+            return;
+        }
+        let chef = if assignments.contains_key(&Role::Chef) {
+            "\nChef tüm ajanların üstündeki kıdemli mühendistir. İş devretmeden önce atanan Chef'e hedefi, kapsamı ve rolleri ilet. Görev dağılımını, bağımlılıkları ve kabul ölçütlerini Chef belirlesin. Her ajanın çıktısını ve kanıtlarını bağımlı işe veya teslime geçmeden Chef'e denetlet. Eksikleri ilgili ajana yönlendir ve yeniden denetlet. Chef erişilemezse veya onay vermezse engeli bildir. Kullanıcı talimatlarını ve izinleri koru."
+        } else {
+            ""
+        };
+        let Ok(roles) = serde_json::to_string(&assignments) else {
             return;
         };
         let quota_guidance = if self.orchestra_prefers_antigravity() {
@@ -301,7 +322,7 @@ impl ChatWidget {
                 "Orkestra rol atamaları (yalnızca yönlendirme): {roles}\n\
                  Alt görevleri devrederken ilgili sağlayıcı, model ve eforu kullan. Bu seçimler \
                  kendi başına Orkestra planı veya iş akışı başlatmaz. Research için kaynak erişimi, \
-                 Image Generation için görsel üretme aracı gerekir.{quota_guidance}"
+                 Image Generation için görsel üretme aracı gerekir. Computer Use için gerçek arayüz aracı gerekir. Aynı ekranı sırayla kullan, sonucu ekrandan doğrula. Araç yoksa engeli bildir.{chef}{quota_guidance}"
             ),
             text_elements: Vec::new(),
         });
@@ -320,12 +341,14 @@ impl ChatWidget {
         use OrchestraPanelEvent as E;
         let mut items = Vec::new();
         for role in [
+            Role::Chef,
             Role::Reasoning,
             Role::Execution,
             Role::Debugging,
             Role::Testing,
             Role::Research,
             Role::ImageGeneration,
+            Role::ComputerUse,
         ] {
             let description = draft
                 .roles
@@ -368,6 +391,7 @@ impl ChatWidget {
         };
         let mut params = picker("Orkestra · Rol modelleri".into(), subtitle, items, back);
         params.view_id = Some(ORCHESTRA_PANEL_VIEW_ID);
+        params.max_visible_rows = params.items.len();
         params.footer_hint = Some(standard_popup_hint_line());
         self.bottom_pane.show_selection_view(params);
     }
@@ -438,7 +462,9 @@ impl ChatWidget {
                         None,
                         E::Load(draft.clone(), role, provider),
                     );
-                    if role == Role::Execution && provider == Provider::Antigravity {
+                    if matches!(role, Role::Chef | Role::ComputerUse) && provider != Provider::Codex {
+                        item.disabled_reason = Some("Bu rol Codex CLI gerektirir.".into());
+                    } else if role == Role::Execution && provider == Provider::Antigravity {
                         item.disabled_reason = Some(
                             "Dosya yazan görevler Codex CLI veya OpenCode CLI gerektirir.".into(),
                         );
