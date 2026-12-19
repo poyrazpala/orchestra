@@ -53,10 +53,16 @@ elif pathlib.Path(sys.argv[0]).name == "opencode":
     print(json.dumps({"type": "text", "part": {"type": "text", "text": f"{model} ({mode}) cevap"}}))
 else:
     assert "--sandbox" in args and args[args.index("--mode") + 1] == "plan"
-    assert not pathlib.Path("private.txt").exists()
-    assert pathlib.Path("allowed.txt").read_text() == "authorized"
-    assert "astra-test cevap" in args[args.index("-p") + 1]
-    print(json.dumps({"status": "SUCCESS", "response": model + " cevap"}))
+    prompt = args[args.index("-p") + 1]
+    if "Chef olarak tüm ajanları denetleyen" in prompt:
+        print(json.dumps({"status": "SUCCESS", "response": os.environ["TEST_REVIEW"]}))
+    elif "UI_OK" in prompt:
+        print(json.dumps({"status": "SUCCESS", "response": os.environ.get("TEST_AGY_UI_RESPONSE", "UI tool unavailable")}))
+    else:
+        assert not pathlib.Path("private.txt").exists()
+        assert pathlib.Path("allowed.txt").read_text() == "authorized"
+        assert "astra-test cevap" in prompt
+        print(json.dumps({"status": "SUCCESS", "response": model + " cevap"}))
 '''
 
 
@@ -500,6 +506,111 @@ class TerminalFlow(unittest.TestCase):
         self.assertEqual(run.returncode, 1, run.stderr + run.stdout)
         self.assertIn("Free usage limit reached.", self.summary()["tasks"]["impl"]["detail"])
 
+    def test_antigravity_chef_plans_and_reviews_including_fenced_json(self):
+        chef = {"provider": "antigravity", "model": "gemini-test"}
+        reasoning = {"provider": "codex", "model": "reason-codex", "effort": "medium"}
+        result = self.role_plan({"chef": chef, "reasoning": reasoning}, [
+            {"id": "first", "role": "reasoning", "prompt": "Inspect"},
+            {"id": "next", "role": "reasoning", "prompt": "Explain", "depends_on": ["first"]},
+        ])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        plan = json.loads(self.plan.read_text())
+        self.assertEqual(plan["chef"], chef)
+        args = json.loads((self.workspace / "planner-args").read_text())
+        self.assertEqual(args[args.index("--model") + 1], "reason-codex")
+        self.assertIn('model_reasoning_effort="medium"', args)
+
+        self.env["TEST_REVIEW"] = '```json\n{"approved": true, "feedback": "Verified"}\n```'
+        approved_run = self.invoke("run", str(self.plan))
+        self.assertEqual(approved_run.returncode, 0, approved_run.stderr + approved_run.stdout)
+        for task in self.summary()["tasks"].values():
+            self.assertTrue(task["review"]["approved"])
+            self.assertEqual(task["status"], "success")
+
+        self.env["TEST_REVIEW"] = json.dumps({"approved": False, "feedback": "Needs fix"})
+        rejected_run = self.invoke("run", str(self.plan))
+        self.assertEqual(rejected_run.returncode, 1)
+        latest = sorted(self.workspace.glob(".orkestra/runs/*/summary.json"))[-1]
+        tasks = json.loads(latest.read_text())["tasks"]
+        self.assertIn("Needs fix", tasks["first"]["detail"])
+        self.assertEqual(tasks["next"]["status"], "blocked")
+
+    def test_antigravity_computer_use_requires_ui_ok_verification(self):
+        self.save([{"id": "ui", "role": "computer_use", "provider": "antigravity",
+                    "model": "gemini-test", "prompt": "Check settings"}])
+        failed = self.invoke("run", str(self.plan))
+        self.assertEqual(failed.returncode, 1)
+        self.assertIn("arayüz doğrulaması gerekli", failed.stdout)
+        self.env["TEST_AGY_UI_RESPONSE"] = "UI_OK\nScreen verified"
+        passed = self.invoke("run", str(self.plan))
+        self.assertEqual(passed.returncode, 0, passed.stderr + passed.stdout)
+        out_files = sorted(self.workspace.glob(".orkestra/runs/*/ui.txt"))
+        self.assertEqual(out_files[-1].read_text(), "Screen verified")
+
+    def test_antigravity_roles_set_allows_antigravity_chef_and_computer_use(self):
+        self.env["ORKESTRA_HOME"] = str(self.workspace / "orkestra-home")
+        for role in ("chef", "computer_use"):
+            with self.subTest(role=role):
+                ok = self.invoke("roles", "--json", "set", role, "antigravity", "gemini-test")
+                self.assertEqual(ok.returncode, 0, ok.stderr)
+                self.assertEqual(
+                    json.loads(ok.stdout)["roles"][role],
+                    {"provider": "antigravity", "model": "gemini-test"},
+                )
+                bad = self.invoke("roles", "set", role, "opencode", "opencode/big-pickle")
+                self.assertEqual(bad.returncode, 2, bad.stderr)
+                self.assertIn("OpenCode", bad.stderr)
+
+    def test_roles_show_prints_all_eight_roles_table_and_accepts_trailing_flags(self):
+        custom_file = self.workspace / "custom-agy-profile.json"
+        self.assertEqual(
+            self.invoke(
+                "roles", "set", "chef", "antigravity", "gemini-test",
+                "--file", str(custom_file), "--json",
+            ).returncode,
+            0,
+        )
+        self.assertEqual(
+            self.invoke(
+                "roles", "set", "execution", "opencode", "opencode/big-pickle",
+                "--file", str(custom_file),
+            ).returncode,
+            0,
+        )
+        self.assertEqual(
+            self.invoke(
+                "roles", "set", "debugging", "codex", "gpt-5.4", "--effort", "high",
+                "--file", str(custom_file),
+            ).returncode,
+            0,
+        )
+
+        shown = self.invoke("roles", "show", "--file", str(custom_file))
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        output = shown.stdout
+        self.assertIn("Antigravity Orkestra: Etkin", output)
+        self.assertIn("| # | Rol | Sağlayıcı | Model | Efor |", output)
+        for index, role in enumerate(
+            ("chef", "reasoning", "execution", "debugging", "testing", "research", "image_generation", "computer_use"),
+            start=1,
+        ):
+            self.assertIn(f"| {index} | `{role}` |", output)
+        self.assertIn("| 1 | `chef` | `antigravity` | `gemini-test` | varsayılan |", output)
+        self.assertIn("| 2 | `reasoning` | — | Atanmadı | — |", output)
+        self.assertIn("| 3 | `execution` | `opencode` | `opencode/big-pickle` | — |", output)
+        self.assertIn("| 4 | `debugging` | `codex` | `gpt-5.4` | `high` |", output)
+
+        shown_json = self.invoke("roles", "show", "--file", str(custom_file), "--json")
+        self.assertEqual(shown_json.returncode, 0, shown_json.stderr)
+        state = json.loads(shown_json.stdout)
+        self.assertTrue(state["active"])
+        self.assertEqual(set(state["roles"]), {"chef", "execution", "debugging"})
+
+        self.env["ORKESTRA_HOME"] = str(self.workspace / "orkestra-home")
+        default_json = self.invoke("roles", "show", "--json")
+        self.assertEqual(default_json.returncode, 0, default_json.stderr)
+        self.assertEqual(json.loads(default_json.stdout), {"active": False, "paused_by": None, "roles": {}})
+
 
 class RoleAndTaskRules(unittest.TestCase):
     @classmethod
@@ -520,40 +631,47 @@ class RoleAndTaskRules(unittest.TestCase):
             workspace = Path(directory)
             return self.orkestra.validate({"tasks": [task]}, workspace / "task.json")
 
-    def test_parse_role_models_accepts_chef_and_computer_use_for_codex(self):
-        assignments = {
-            "chef": {"provider": "codex", "model": "chef-test"},
-            "computer_use": {"provider": "codex", "model": "computer-test"},
-        }
-        self.assertEqual(
-            self.orkestra.parse_role_models(json.dumps(assignments)),
-            assignments,
-        )
+    def test_parse_role_models_accepts_chef_and_computer_use_for_codex_and_antigravity(self):
+        for assignments in (
+            {
+                "chef": {"provider": "codex", "model": "chef-test"},
+                "computer_use": {"provider": "codex", "model": "computer-test"},
+            },
+            {
+                "chef": {"provider": "antigravity", "model": "gemini-test"},
+                "computer_use": {"provider": "antigravity", "model": "gemini-test"},
+            },
+        ):
+            with self.subTest(assignments=assignments):
+                self.assertEqual(
+                    self.orkestra.parse_role_models(json.dumps(assignments)),
+                    assignments,
+                )
 
-    def test_parse_role_models_rejects_non_codex_chef_and_computer_use(self):
-        selections = {
-            "antigravity": {"provider": "antigravity", "model": "gemini-test"},
-            "opencode": {"provider": "opencode", "model": "opencode/big-pickle"},
-        }
+    def test_parse_role_models_rejects_opencode_chef_and_computer_use(self):
+        selection = {"provider": "opencode", "model": "opencode/big-pickle"}
         for role in ("chef", "computer_use"):
-            for provider, selection in selections.items():
-                with self.subTest(role=role, provider=provider):
-                    with self.assertRaises(ValueError):
-                        self.orkestra.parse_role_models(json.dumps({role: selection}))
+            with self.subTest(role=role):
+                with self.assertRaises(ValueError):
+                    self.orkestra.parse_role_models(json.dumps({role: selection}))
 
     def test_validate_rejects_chef_task_role(self):
         with self.assertRaises(ValueError):
             self.validate_task(role="chef")
 
-    def test_validate_rejects_non_codex_computer_use_task(self):
+    def test_validate_rejects_opencode_computer_use_task(self):
+        selection = {"provider": "opencode", "model": "opencode/big-pickle"}
+        with self.assertRaises(ValueError):
+            self.validate_task(role="computer_use", **selection)
+
+    def test_validate_accepts_codex_and_antigravity_computer_use_task(self):
         for selection in (
+            {"provider": "codex", "model": "gpt-6.2-astra"},
             {"provider": "antigravity", "model": "gemini-test"},
-            {"provider": "opencode", "model": "opencode/big-pickle"},
         ):
             with self.subTest(selection=selection):
-                with self.assertRaises(ValueError):
-                    self.validate_task(role="computer_use", **selection)
-
-    def test_validate_accepts_codex_computer_use_task(self):
-        _, tasks = self.validate_task(role="computer_use")
-        self.assertEqual((tasks[0]["role"], tasks[0]["provider"]), ("computer_use", "codex"))
+                _, tasks = self.validate_task(role="computer_use", **selection)
+                self.assertEqual(
+                    (tasks[0]["role"], tasks[0]["provider"]),
+                    ("computer_use", selection["provider"]),
+                )

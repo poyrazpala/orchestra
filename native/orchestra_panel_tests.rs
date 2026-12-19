@@ -454,6 +454,50 @@ async fn chef_and_computer_use_route_work_without_starting_a_plan() {
     assert!(text.contains(json));
     assert!(text.contains("kıdemli mühendis"));
     assert!(text.contains("gerçek arayüz aracı"));
-    std::fs::write(profile, json.replace("codex", "antigravity")).unwrap();
+    let antigravity_json = json.replace("codex", "antigravity");
+    std::fs::write(&profile, &antigravity_json).unwrap();
+    assert_eq!(
+        chat.orchestra_roles_json().as_deref(),
+        Some(antigravity_json.as_str())
+    );
+    let mut agy_items = Vec::new();
+    chat.append_orchestra_profile("Arayüzü incele", &mut agy_items);
+    let [UserInput::Text { text, .. }] = agy_items.as_slice() else {
+        panic!("expected one routing instruction for antigravity");
+    };
+    assert!(text.contains(&antigravity_json));
+    assert!(text.contains("kıdemli mühendis"));
+    assert!(text.contains("gerçek arayüz aracı"));
+
+    std::fs::write(profile, json.replace("codex", "opencode")).unwrap();
     assert_eq!(chat.orchestra_roles_json(), None);
+}
+
+#[tokio::test]
+async fn chef_and_computer_use_allow_antigravity_in_provider_picker() {
+    use crate::chatwidget::orchestra_panel::{OrchestraPanelEvent as E, Provider, Role};
+    let (mut chat, mut events, _operations) = chat_with_thread().await;
+    let mut press = |chat: &mut ChatWidget, key| {
+        chat.handle_key_event(KeyEvent::from(KeyCode::Char(key)));
+        orchestra_events(&mut events).pop().expect("picker event")
+    };
+
+    for (key, expected_role) in [('1', Role::Chef), ('8', Role::ComputerUse)] {
+        chat.open_orchestra_panel(None);
+        let providers_event = press(&mut chat, key);
+        chat.handle_orchestra_panel_event(providers_event);
+        let popup = render_bottom_popup(&chat, 100);
+        assert!(popup.contains("Antigravity CLI"), "{popup}");
+        assert!(!popup.contains("Bu rol Codex CLI gerektirir."), "{popup}");
+        assert!(
+            popup.contains("OpenCode CLI yalnızca Execution rolü için kullanılır."),
+            "{popup}"
+        );
+
+        let load_event = press(&mut chat, '2');
+        assert!(
+            matches!(load_event, E::Load(_, role, Provider::Antigravity) if role == expected_role),
+            "{load_event:?}"
+        );
+    }
 }

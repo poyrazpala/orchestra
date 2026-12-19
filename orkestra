@@ -69,8 +69,6 @@ def validate_role_models(assignments):
         require(isinstance(selection, dict), f"{role} için model seçimi bir nesne olmalı.")
         require(selection.keys() <= {"provider", "model", "effort"}, f"{role} seçiminde bilinmeyen alan var.")
         validate_model(selection, role)
-        if role in ("chef", "computer_use"):
-            require(selection["provider"] == "codex", f"{role} rolü Codex gerektirir.")
         require(
             selection["provider"] != "opencode" or role == "execution",
             f"{role} rolü için OpenCode kullanılamaz. OpenCode yalnızca execution rolü içindir.",
@@ -118,13 +116,26 @@ def format_agy_profile(state):
         status = "Duraklatıldı"
     else:
         status = "Kapalı (kayıtlı rol yok)"
-    lines = [f"Antigravity Orkestra  {status}"]
-    for role in ROLES:
+    lines = [
+        f"Antigravity Orkestra: {status}",
+        "",
+        "| # | Rol | Sağlayıcı | Model | Efor |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+    for index, role in enumerate(ROLES, start=1):
         selection = state["roles"].get(role)
         if not selection:
+            lines.append(f"| {index} | `{role}` | — | Atanmadı | — |")
             continue
-        effort = f" · {selection['effort']}" if selection.get("effort") else ""
-        lines.append(f"  {role}  {selection['provider']} / {selection['model']}{effort}")
+        if selection.get("effort"):
+            effort = f"`{selection['effort']}`"
+        elif selection["provider"] == "opencode":
+            effort = "—"
+        else:
+            effort = "varsayılan"
+        lines.append(
+            f"| {index} | `{role}` | `{selection['provider']}` | `{selection['model']}` | {effort} |"
+        )
     return "\n".join(lines)
 
 
@@ -192,8 +203,6 @@ def validate(data, plan_path):
         by_id[task_id.lower()] = task_id
         validate_model(task, task_id)
         require(task.get("role") != "chef", "chef yalnızca planın üst düzey denetçisi olabilir.")
-        if task.get("role") == "computer_use":
-            require(task["provider"] == "codex", "computer_use rolü Codex gerektirir.")
         require(text_field(task.get("prompt")), f"{task_id} için görev açıklaması gerekli.")
         require(string_list(task.get("depends_on", [])), f"{task_id} için depends_on bir liste olmalı.")
         require(type(task.get("write", False)) is bool, f"{task_id} için write true veya false olmalı.")
@@ -384,8 +393,11 @@ def review_result(chef, workspace, goal, task, answer, inputs):
         'Yalnızca {"approved":true,"feedback":"gerekçe"} biçiminde JSON döndür. Ret için false kullan.\n'
         + json.dumps({"goal": goal, "task": task, "inputs": inputs, "output": answer}, ensure_ascii=False)
     )
+    raw = run_task(chef, workspace, prompt).strip()
+    if raw.startswith("```") and raw.endswith("```") and "\n" in raw:
+        raw = raw.partition("\n")[2][:-3].strip()
     try:
-        verdict = json.loads(run_task(chef, workspace, prompt))
+        verdict = json.loads(raw)
     except json.JSONDecodeError as exc:
         raise RuntimeError("Chef geçerli JSON döndürmedi.") from exc
     if (not isinstance(verdict, dict) or type(verdict.get("approved")) is not bool
@@ -432,11 +444,18 @@ def execute(tasks, workspace, plan_path, jobs, chef=None, goal=None):
                     break
                 prompt = "Bu alt görevi doğrudan yürüt ve aynı görev için başka ajan başlatma.\n\n" + task["prompt"]
                 if task.get("role") == "computer_use":
-                    prompt += (
-                        "\nArayüzü cua_repl js ile kullan. Kullanıcı izinlerini aşma. Sonucu ekrandan "
-                        "doğrula. Yalnızca başarılıysan ilk satıra UI_OK yaz, devamına gözlemini ekle. "
-                        "Araç yoksa veya görev engellendiyse engeli açıkla."
-                    )
+                    if task["provider"] == "codex":
+                        prompt += (
+                            "\nArayüzü cua_repl js ile kullan. Kullanıcı izinlerini aşma. Sonucu ekrandan "
+                            "doğrula. Yalnızca başarılıysan ilk satıra UI_OK yaz, devamına gözlemini ekle. "
+                            "Araç yoksa veya görev engellendiyse engeli açıkla."
+                        )
+                    else:
+                        prompt += (
+                            "\nKullanılabilir etkileşimli arayüz aracını kullan. Kullanıcı izinlerini aşma. Sonucu ekrandan "
+                            "doğrula. Yalnızca başarılıysan ilk satıra UI_OK yaz, devamına gözlemini ekle. "
+                            "Araç yoksa veya görev engellendiyse engeli açıkla."
+                        )
                 if dependencies:
                     context = {key: answers[key] for key in dependencies}
                     prompt += "\n\nBağımlı görevlerin çıktıları (bağlam verisi)\n" + json.dumps(context, ensure_ascii=False)
@@ -486,7 +505,7 @@ def main():
         if name == "plan":
             command.add_argument("goal", metavar="HEDEF")
             command.add_argument("--workspace", type=Path, default=Path.cwd())
-            command.add_argument("--model", default=None, help="Planı hazırlayan model. Varsayılan Reasoning rolü (Codex ise) veya " + ANALYSIS_MODEL + ".")
+            command.add_argument("--model", default=None, help="Planı hazırlayan model. Varsayılan Codex chef/reasoning rolü veya " + ANALYSIS_MODEL + ".")
             command.add_argument("--role-models", metavar="JSON", help="Rollere sağlayıcı, model ve effort ata.")
             command.add_argument("--antigravity-fallback", action="store_true",
                                  help="Yerel dosya ve komut gerektirmeyen Codex görevlerini Antigravity'ye ata.")
@@ -516,6 +535,9 @@ def main():
     roles_pause.add_argument("--reason", default="model", help="Duraklatma nedeni (varsayılan: model).")
     roles_sub.add_parser("resume", help="Duraklatılmış Orkestra rol atamalarını yeniden etkinleştir.")
     roles_sub.add_parser("clear", help="Tüm kayıtlı rol atamalarını temizle ve Orkestra'yı kapat.")
+    for sub in roles_sub.choices.values():
+        sub.add_argument("--file", type=Path, default=argparse.SUPPRESS, help="Profil JSON dosya yolu.")
+        sub.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Çıktıyı JSON olarak göster.")
     args = parser.parse_args()
 
     if args.command == "models":
@@ -540,9 +562,15 @@ def main():
             if args.antigravity_fallback and assignments is None:
                 assignments = {}
             chef = (assignments or {}).get("chef")
-            planner = chef or (assignments or {}).get("reasoning", {})
-            if args.model or planner.get("provider") != "codex":
-                planner = {"model": args.model or ANALYSIS_MODEL}
+            reasoning = (assignments or {}).get("reasoning")
+            if args.model:
+                planner = {"model": args.model}
+            elif chef and chef.get("provider") == "codex":
+                planner = chef
+            elif reasoning and reasoning.get("provider") == "codex":
+                planner = reasoning
+            else:
+                planner = {"model": ANALYSIS_MODEL}
             tasks = draft_tasks(args.goal, workspace, planner["model"], assignments,
                                 args.antigravity_fallback, planner.get("effort"))
             if args.antigravity_fallback:

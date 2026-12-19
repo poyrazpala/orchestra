@@ -20,7 +20,7 @@ Clone the repository and run the commands below from the repository root (Python
 ./orkestra run plan.json -j 2
 ```
 
-- `plan` inspects the workspace read-only while breaking your goal into subtasks. It targets the current directory by default. Pass `--workspace DIR` to target another project. With `--role-models`, planner model precedence is `--model MODEL`, saved `chef`, saved Codex `reasoning`, then `gpt-6.2-astra`. A saved Chef assignment is recorded in the plan's top-level `chef` field. Use `./orkestra new sample.json` to generate a starter plan.
+- `plan` inspects the workspace read-only while breaking your goal into subtasks. It targets the current directory by default. Pass `--workspace DIR` to target another project. With `--role-models`, planner model precedence is `--model MODEL`, saved Codex `chef`, saved Codex `reasoning`, then `gpt-6.2-astra`. A saved Chef assignment is recorded in the plan's top-level `chef` field. Use `./orkestra new sample.json` to generate a starter plan.
 - `configure` interactively edits each task's provider and model (press Enter to keep the current value).
 - `run --dry-run` previews task routing, read/write mode, dependencies, and Antigravity file inputs without invoking any model.
 - `run` saves task outputs and a `summary.json` under `.orkestra/runs/` next to the plan file. If the plan specifies a Chef, each task result waits for Chef approval before dependent tasks can start or the result can be delivered. A rejection marks the task as failed and blocks its dependents. Retrying requires a new run.
@@ -43,12 +43,12 @@ Choose a role, then pick a provider, model, and effort level. Model catalogs are
 | Provider | CLI | Supported Roles | Notes |
 | --- | --- | --- | --- |
 | **Codex CLI** (`codex`) | `codex exec` | All roles | Supports read-only and workspace-write tasks plus effort selection |
-| **Antigravity CLI** (`agy`) | `agy -p` | `reasoning`, `debugging`, `testing`, `research`, `image_generation` | Plan/read-only mode |
+| **Antigravity CLI** (`agy`) | `agy -p` | `chef`, `reasoning`, `debugging`, `testing`, `research`, `image_generation`, `computer_use` | Plan/read-only mode |
 | **OpenCode CLI** (`opencode`) | `opencode run` | `execution` only | Lists models from `opencode models` with no effort prompt; supports file editing (`--auto`) |
 
 Selecting **Kaydet** (Save) persists your role assignments to Codex user settings and applies them to future sessions. To clear a role, open it, choose **Atamayı kaldır**, and save. Any explicit model specified in a prompt overrides the saved role assignment.
 
-**Chef** and **Computer Use** are optional, Codex-only roles.
+**Chef** and **Computer Use** are optional roles supported on both **Codex** and **Antigravity** (including Gemini models).
 
 - In a conversation, an assigned Chef supervises all agents as the senior engineer. Chef assigns tasks, defines dependencies and acceptance criteria, reviews every result and its evidence before dependent work or delivery, and sends results back for correction when needed. User instructions and permissions take precedence over Chef decisions.
 - Computer Use requires access to an interactive UI tool. Work on the same screen runs sequentially, and the agent verifies the result in the interface.
@@ -62,7 +62,7 @@ On both Codex and Antigravity (`agy`), switching to a single model with `/model`
 
 ## Bidirectional Orchestra from Antigravity (`agy`)
 
-Antigravity sessions keep an independent Orchestra profile separate from Codex. To enable Orchestra and cross-provider delegation from both Codex and Antigravity (Antigravity delegation from Codex, Codex delegation from Antigravity, and OpenCode delegation from both), symlink the bundled skills into `~/.agents/skills`:
+Antigravity sessions keep an independent Orchestra profile separate from Codex. Typing `/orchestra` in Antigravity (`agy`) displays the live 8-role assignments Markdown table and status directly in chat so roles can be viewed and updated conversationally without Codex's TUI panel. To enable Orchestra and cross-provider delegation from both Codex and Antigravity (Antigravity delegation from Codex, Codex delegation from Antigravity, and OpenCode delegation from both), symlink the bundled skills into `~/.agents/skills`:
 
 ```sh
 mkdir -p "$HOME/.agents/skills"
@@ -132,6 +132,6 @@ Reload with `source ~/.zshrc`, then run `codex` or `codex-orchestra` inside any 
 - `files`: Antigravity-only list of workspace-relative files copied into an isolated temporary directory for read-only review.
 - `role`: optional task role tag (`reasoning`, `execution`, `debugging`, `testing`, `research`, `image_generation`, `computer_use`). Tasks using `opencode` with a `role` must use `execution`. The supervisor is configured separately in the plan's top-level `chef` field.
 
-A `computer_use` task requires Codex, a successful call to the `cua_repl` MCP `js` tool, and a result verified in the interface.
+A `computer_use` task can use Codex or Antigravity: Codex requires a successful call to the `cua_repl` MCP `js` tool and a verified `UI_OK` result, while Antigravity requires a `UI_OK` result verified in an interactive UI tool.
 
 Independent read-only tasks run up to 2 at a time by default; override concurrency with `-j N`.

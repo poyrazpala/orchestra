@@ -9,14 +9,14 @@ Apply model assignments to tasks in the current conversation bidirectionally acr
 
 | Role | Work |
 | --- | --- |
-| `chef` | Optional Codex-only supervisor for all agents |
+| `chef` | Optional supervisor for all agents (Codex or Antigravity) |
 | `reasoning` | Analysis, ideation, and evaluating options |
 | `execution` | Implementation, editing, and other hands-on work |
 | `debugging` | Diagnosing bugs and failures |
 | `testing` | Running tests and verifying behavior |
 | `research` | Finding, checking, and synthesizing sources |
 | `image_generation` | Creating or editing images with an image-generation tool |
-| `computer_use` | Optional Codex-only role for work in an interactive interface |
+| `computer_use` | Optional role for work in an interactive interface (Codex or Antigravity) |
 
 ## Chef Supervision
 
@@ -24,7 +24,7 @@ When assigned, Chef acts as the senior engineer supervising all participating ag
 
 ## Computer Use
 
-Use `computer_use` only when the selected Codex session has an interactive UI tool. Sequence all work on the same screen and verify the outcome in the interface before reporting completion. CLI plans require a successful call to the `cua_repl` MCP `js` tool and a verified result.
+Use `computer_use` only when the selected provider session (Codex or Antigravity) has an interactive UI tool. Sequence all work on the same screen and verify the outcome in the interface before reporting completion. Codex CLI plans require a successful call to the `cua_repl` MCP `js` tool and a verified result; Antigravity CLI plans require a verified `UI_OK` result from an interactive UI tool.
 
 ## Independent Profiles & Host Routing
 
@@ -51,6 +51,12 @@ Check that the selected provider has the tools the task requires. Research that 
 
 When the user explicitly asks to change model assignments in an existing file, edit only the requested assignments. When the user asks to see available models, resolve this skill's real path and use the checkout's `orkestra models codex`, `orkestra models antigravity`, or `orkestra models opencode`.
 
-When `/orchestra` opens in Antigravity:
-- With new role assignments (e.g. assigning providers/models to roles): save them with `orkestra roles set ...` (which activates Antigravity's Orchestra), report the active assignments, and stop unless a work request is also included.
-- Without a request or new assignments: inspect `orkestra roles show --json`. If saved roles exist and are paused, show them and ask whether to resume (`orkestra roles resume`) or update them; otherwise ask which task or role they want to assign.
+When `/orchestra` opens in Antigravity (`agy`):
+
+Antigravity does not use Codex's native TUI panel, so `/orchestra` is managed directly in chat using a live Markdown table of Antigravity's independent profile (`~/.orkestra/agy-orchestra.json`), resolved through the checkout's `orkestra roles` CLI.
+
+- **Without a work request or new assignments (bare `/orchestra`):** Always run `orkestra roles show` (or `orkestra roles show --json`) and **immediately display the live 8-role Markdown table** (numbered 1–8: `chef`, `reasoning`, `execution`, `debugging`, `testing`, `research`, `image_generation`, `computer_use`, showing status, provider, model, effort, and `Atanmadı` for unassigned roles) directly in chat. Then concisely offer next actions in chat:
+  - If saved roles exist and are paused, ask whether to resume (`orkestra roles resume`), update, or clear them.
+  - Otherwise invite the user to assign, change, or clear any role directly in chat (or ask to list available models via `orkestra models codex`, `orkestra models antigravity`, or `orkestra models opencode`).
+- **With new role assignments or profile actions** (setting, unsetting, pausing, resuming, or clearing roles): apply them via `orkestra roles set/unset/pause/resume/clear ...`, display the updated 8-role Markdown table and status directly in chat, and stop unless a work request is also included.
+- If sandbox restrictions block reading or writing `~/.orkestra/agy-orchestra.json` (`Operation not permitted`), re-run that single `orkestra roles ...` command outside the sandbox so the user's live profile is shown or updated accurately.

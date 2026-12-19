@@ -206,7 +206,6 @@ impl ChatWidget {
                 || a.effort
                     .as_ref()
                     .is_some_and(|e| e.trim().is_empty() || e.chars().any(char::is_control))
-                || (matches!(role, Role::Chef | Role::ComputerUse) && a.provider != Provider::Codex)
                 || (a.provider == Provider::OpenCode
                     && (*role != Role::Execution || a.effort.is_some()))
         }) {
@@ -462,9 +461,7 @@ impl ChatWidget {
                         None,
                         E::Load(draft.clone(), role, provider),
                     );
-                    if matches!(role, Role::Chef | Role::ComputerUse) && provider != Provider::Codex {
-                        item.disabled_reason = Some("Bu rol Codex CLI gerektirir.".into());
-                    } else if role == Role::Execution && provider == Provider::Antigravity {
+                    if role == Role::Execution && provider == Provider::Antigravity {
                         item.disabled_reason = Some(
                             "Dosya yazan görevler Codex CLI veya OpenCode CLI gerektirir.".into(),
                         );

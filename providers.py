@@ -374,7 +374,13 @@ def _run_antigravity(task: dict, workspace: Path, prompt: str) -> str:
         response = payload.get("response")
         if not isinstance(response, str) or not response.strip():
             raise RuntimeError("Antigravity boş sonuç döndürdü.")
-        return response.strip()
+        response = response.strip()
+        if task.get("role") == "computer_use":
+            status, _, observation = response.partition("\n")
+            if status.strip() != "UI_OK" or not observation.strip():
+                raise RuntimeError("Computer Use için arayüz doğrulaması gerekli. " + response[:500])
+            return observation.strip()
+        return response
 
 
 def _opencode_error_detail(error: object) -> str:
