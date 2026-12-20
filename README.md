@@ -27,12 +27,14 @@ Clone the repository and run the commands below from the repository root (Python
 
 ## Native `/orchestra` Command in Codex
 
-Build the patched local Codex CLI (based on Codex `0.173.0`) to get a native `/orchestra` TUI panel. On macOS this requires Git, `rustup` (Rust 1.99.1), Xcode Command Line Tools, and internet access on the first build. The first build clones Codex upstream, syncs workspace lockfile versions, and installs the binary under `.orkestra/native/codex`.
+Build the patched local Codex CLI to get a native `/orchestra` TUI panel. On macOS this requires Git, npm, `rustup`, Xcode Command Line Tools, and internet access. The updater checks the official Codex CLI `latest` release, builds it with the Orchestra patch, and installs the verified binary under `.orkestra/native/codex`.
 
 ```sh
-./codex-orchestra --build
+./codex-orchestra --update
 ./codex-orchestra
 ```
+
+Interactive launches check for updates in the background once every 24 hours or sooner if the official CLI on `PATH` was updated. Run `./codex-orchestra --update` to check immediately or retry a failed build. The next launch uses the updated binary after the build succeeds. Build errors are recorded in `.orkestra/native/update.log` for background checks. If a release changes the TUI source layout, follow `AGENTS.md` to update the patch while the existing binary stays available.
 
 Type `/orchestra` and press Enter inside Codex to open the role-model panel. From top to bottom, the eight roles are **Chef**, **Reasoning**, **Execution**, **Debugging**, **Testing**, **Research**, **Image Generation**, and **Computer Use**. Navigate with arrow keys, press Enter to select, and Esc to close. Rust panel sources live in `native/`. `./codex-orchestra` opens the Orchestra directory by default. Pass `-C DIR` to open another project.
 
@@ -99,13 +101,13 @@ In Codex, select `orchestra` from `/skills` or write `$orchestra ...` to apply t
 
 ## Using `/orchestra` in Any Project
 
-After building `./codex-orchestra --build` and symlinking the skills above, install a global symlink so you can launch `codex-orchestra` from any project directory:
+After building `./codex-orchestra --update` and symlinking the skills above, install a global symlink so you can launch `codex-orchestra` from any project directory:
 
 ```zsh
 mkdir -p "$HOME/.local/bin"
 orchestra_command="$HOME/.local/bin/codex-orchestra"
 if [[ ! -e "$orchestra_command" && ! -L "$orchestra_command" ]]; then
-  ln -s "$(pwd -P)/.orkestra/native/codex" "$orchestra_command"
+  ln -s "$(pwd -P)/codex-orchestra" "$orchestra_command"
 else
   printf '%s\n' "Target already exists: $orchestra_command"
 fi
@@ -135,3 +137,7 @@ Reload with `source ~/.zshrc`, then run `codex` or `codex-orchestra` inside any 
 A `computer_use` task can use Codex or Antigravity: Codex requires a successful call to the `cua_repl` MCP `js` tool and a verified `UI_OK` result, while Antigravity requires a `UI_OK` result verified in an interactive UI tool.
 
 Independent read-only tasks run up to 2 at a time by default; override concurrency with `-j N`.
+
+## License
+
+This project is open source and licensed under the [MIT License](LICENSE).

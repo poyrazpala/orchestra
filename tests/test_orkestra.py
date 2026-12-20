@@ -528,9 +528,10 @@ class TerminalFlow(unittest.TestCase):
             self.assertEqual(task["status"], "success")
 
         self.env["TEST_REVIEW"] = json.dumps({"approved": False, "feedback": "Needs fix"})
+        existing = set(self.workspace.glob(".orkestra/runs/*/summary.json"))
         rejected_run = self.invoke("run", str(self.plan))
         self.assertEqual(rejected_run.returncode, 1)
-        latest = sorted(self.workspace.glob(".orkestra/runs/*/summary.json"))[-1]
+        latest, = set(self.workspace.glob(".orkestra/runs/*/summary.json")) - existing
         tasks = json.loads(latest.read_text())["tasks"]
         self.assertIn("Needs fix", tasks["first"]["detail"])
         self.assertEqual(tasks["next"]["status"], "blocked")

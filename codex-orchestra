@@ -4,10 +4,12 @@
 import fcntl
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import time
 
 
 ROOT = Path(__file__).resolve().parent
@@ -15,6 +17,7 @@ BUILD = ROOT / ".orkestra" / "native"
 BINARY = BUILD / "codex"
 TAG = "rust-v0.173.0"
 UPSTREAM = "https://github.com/openai/codex.git"
+UPDATE_INTERVAL = 24 * 60 * 60
 SLASH_COMMAND_PATH = "codex-rs/tui/src/slash_command.rs"
 OLD_ORCHESTRA_DESCRIPTIONS = (
     "open the Orchestra panel to plan and run tasks",
@@ -210,7 +213,7 @@ def apply_patch(source):
             if revised.count(after) == 1:
                 continue
             if revised.count(before) != 1:
-                raise RuntimeError(f"Codex {TAG} kaynak düzeni beklenenden farklı. {relative}")
+                raise RuntimeError(f"Codex kaynak düzeni beklenenden farklı. {relative}")
             revised = revised.replace(before, after, 1)
         if revised != original:
             updates[path] = revised
@@ -238,11 +241,11 @@ def rust_cargo():
     )
 
 
-def lockfile_needs_refresh(lockfile):
+def lockfile_needs_refresh(lockfile, tag=TAG):
     if not lockfile.is_file():
         return True
     content = lockfile.read_text(encoding="utf-8")
-    release_version = TAG.removeprefix("rust-v")
+    release_version = tag.removeprefix("rust-v")
     return (
         f'version = "{release_version}"' not in content
         or 'name = "codex-cli"\nversion = "0.0.0"' in content
@@ -269,26 +272,32 @@ def apply_fast_build_defaults(cargo_env):
         cargo_env.setdefault("CARGO_BUILD_JOBS", low_mem_jobs)
 
 
-def build():
+def build(tag=None):
     cargo = rust_cargo()
     git = shutil.which("git")
     if not git:
         raise RuntimeError("Kaynak kodu almak için git gerekli.")
     BUILD.mkdir(parents=True, exist_ok=True)
-    source = BUILD / "source"
     with (BUILD / "build.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        if tag is None:
+            tag = TAG
+            if BINARY.is_file():
+                version = binary_version(BINARY)
+                stable_version(version)
+                tag = f"rust-v{version}"
+        source = BUILD / ("source" if tag == TAG else f"source-{tag}")
         if not source.exists():
             with TemporaryDirectory(dir=BUILD, prefix="clone-") as staging:
                 checkout = Path(staging) / "source"
-                subprocess.run([git, "clone", "--depth", "1", "--branch", TAG, UPSTREAM, checkout], check=True)
+                subprocess.run([git, "clone", "--depth", "1", "--branch", tag, UPSTREAM, checkout], check=True)
                 checkout.rename(source)
         head = subprocess.check_output([git, "-C", source, "rev-parse", "HEAD"], text=True).strip()
         tagged = subprocess.check_output(
-            [git, "-C", source, "rev-parse", f"{TAG}^{{commit}}"], text=True,
+            [git, "-C", source, "rev-parse", f"{tag}^{{commit}}"], text=True,
         ).strip()
         if head != tagged:
-            raise RuntimeError(f"Yerel Codex kaynak kodu {TAG} sürümüyle eşleşmiyor.")
+            raise RuntimeError(f"Yerel Codex kaynak kodu {tag} sürümüyle eşleşmiyor.")
         try:
             apply_patch(source)
         except RuntimeError:
@@ -298,7 +307,7 @@ def build():
         workspace = source / "codex-rs"
         cargo_env = os.environ.copy()
         apply_fast_build_defaults(cargo_env)
-        if lockfile_needs_refresh(workspace / "Cargo.lock"):
+        if lockfile_needs_refresh(workspace / "Cargo.lock", tag):
             # Upstream release tags bump workspace versions without updating Cargo.lock.
             subprocess.run([cargo, "update", "--workspace"], cwd=workspace, env=cargo_env, check=True)
         target = BUILD / "target"
@@ -312,28 +321,106 @@ def build():
         with TemporaryDirectory(dir=BUILD, prefix="install-") as staging:
             binary = Path(staging) / "codex"
             shutil.copy2(target / "release" / "codex", binary)
+            if tag != TAG and binary_version(binary) != tag.removeprefix("rust-v"):
+                raise RuntimeError(f"Derlenen Codex, beklenen {tag} sürümünü bildirmedi.")
             binary.replace(BINARY)
     print(f"Kuruldu. {BINARY}", flush=True)
     print("Başlatmak için ./codex-orchestra")
 
 
-def launch(args):
+def binary_version(binary):
+    output = subprocess.check_output([binary, "--version"], text=True, timeout=10)
+    return output.strip().removeprefix("codex-cli ")
+
+
+def stable_version(version):
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        raise RuntimeError(f"Kararlı Codex sürümü doğrulanamadı. {version}")
+    return tuple(map(int, version.split(".")))
+
+
+def update(background=False):
+    BUILD.mkdir(parents=True, exist_ok=True)
+    checked_at = BUILD / "update.checked"
+    with (BUILD / "update.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("Orchestra güncellemesi zaten çalışıyor.")
+            return
+        if background and update_is_recent(checked_at):
+            return
+        checked_at.touch()
+        latest = subprocess.check_output(
+            ["npm", "view", "@openai/codex@latest", "version", "--fetch-retries=0",
+             "--fetch-timeout=10000"], text=True, timeout=20,
+        ).strip()
+        latest_version = stable_version(latest)
+        if BINARY.is_file():
+            installed = binary_version(BINARY)
+            if stable_version(installed) >= latest_version:
+                print(f"Orchestra güncel. Codex {installed}")
+                return
+        print(f"Orchestra için Codex {latest} derleniyor.", flush=True)
+        build(f"rust-v{latest}")
+
+
+def update_is_recent(checked_at):
+    try:
+        checked_time = checked_at.stat().st_mtime
+    except FileNotFoundError:
+        return False
+    official_cli = shutil.which("codex")
+    if official_cli:
+        try:
+            path = Path(official_cli)
+            if path.resolve() not in {BINARY.resolve(), (ROOT / "codex-orchestra").resolve()}:
+                if max(path.lstat().st_mtime, path.stat().st_mtime) > checked_time:
+                    return False
+        except OSError:
+            pass
+    return time.time() - checked_time < UPDATE_INTERVAL
+
+
+def start_background_update():
+    if update_is_recent(BUILD / "update.checked"):
+        return
+    try:
+        BUILD.mkdir(parents=True, exist_ok=True)
+        with (BUILD / "update.log").open("a") as log:
+            subprocess.Popen(
+                [sys.executable, str(ROOT / "codex-orchestra"), "--update-background"],
+                stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
+            )
+    except OSError as error:
+        print(f"Orchestra güncelleme kontrolü başlatılamadı. {error}", file=sys.stderr)
+
+
+def launch(args, preserve_cwd=False):
     if not BINARY.is_file():
         raise RuntimeError("Yerel Codex henüz derlenmedi. ./codex-orchestra --build")
-    if not any(arg.startswith("-C") or arg == "--cd" or arg.startswith("--cd=") for arg in args):
+    if sys.stdin.isatty() and sys.stdout.isatty() and args not in (["--version"], ["-V"], ["--help"], ["-h"]):
+        start_background_update()
+    has_workspace = any(arg.startswith(("-C", "--cd=")) or arg == "--cd" for arg in args)
+    if not preserve_cwd and not has_workspace:
         args = ["-C", str(ROOT), *args]
     os.execv(BINARY, [str(BINARY), *args])
 
 
 if __name__ == "__main__":
     try:
+        shell_entry = Path(sys.argv[0]).is_symlink()
         if sys.argv[1:] == ["--build"]:
             build()
-        elif sys.argv[1:] == ["--help"]:
-            print("Kullanım: ./codex-orchestra --build | ./codex-orchestra [CODEX SEÇENEKLERİ]")
+        elif sys.argv[1:] == ["--update"]:
+            update()
+        elif sys.argv[1:] == ["--update-background"]:
+            update(background=True)
+        elif not shell_entry and sys.argv[1:] == ["--help"]:
+            print("Kullanım: ./codex-orchestra --build | --update | [CODEX SEÇENEKLERİ]")
         else:
-            launch(sys.argv[1:])
-    except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
+            launch(sys.argv[1:], preserve_cwd=shell_entry)
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
         print(f"Hata  {error}", file=sys.stderr)
         sys.exit(1)
     except KeyboardInterrupt:

@@ -12,6 +12,59 @@ LAUNCHER = Path(__file__).resolve().parents[1] / "codex-orchestra"
 
 
 class NativeLauncherTests(unittest.TestCase):
+    def test_new_official_binary_expires_the_background_check(self):
+        is_recent = runpy.run_path(str(LAUNCHER))["update_is_recent"]
+        with tempfile.TemporaryDirectory() as directory:
+            checked_at = Path(directory) / "update.checked"
+            official = Path(directory) / "codex"
+            checked_at.touch()
+            official.touch()
+            prior_check = checked_at.stat().st_mtime - 60
+            os.utime(checked_at, (prior_check, prior_check))
+            with patch("shutil.which", return_value=str(official)):
+                self.assertFalse(is_recent(checked_at))
+            with patch("shutil.which", return_value=str(LAUNCHER)):
+                self.assertTrue(is_recent(checked_at))
+            with patch("shutil.which", return_value=None):
+                self.assertTrue(is_recent(checked_at))
+
+    def test_update_builds_only_a_newer_stable_release(self):
+        for published, expected in (("0.179.0", True), ("0.173.0", False), ("0.172.0", False)):
+            with self.subTest(published=published), tempfile.TemporaryDirectory() as directory:
+                update = runpy.run_path(str(LAUNCHER))["update"]
+                build_dir = Path(directory)
+                binary = build_dir / "codex"
+                binary.touch()
+                calls = []
+                with (
+                    patch.dict(update.__globals__, BUILD=build_dir, BINARY=binary,
+                               binary_version=lambda _: "0.173.0", build=calls.append),
+                    patch("subprocess.check_output", return_value=f"{published}\n"),
+                ):
+                    update()
+                self.assertEqual(calls, [f"rust-v{published}"] if expected else [])
+
+    def test_failed_update_keeps_the_installed_binary_and_records_check(self):
+        update = runpy.run_path(str(LAUNCHER))["update"]
+        with tempfile.TemporaryDirectory() as directory:
+            build_dir = Path(directory)
+            binary = build_dir / "codex"
+            binary.write_bytes(b"working Codex")
+
+            def fail_build(tag):
+                raise RuntimeError(f"Unsupported patch for {tag}")
+
+            with (
+                patch.dict(update.__globals__, BUILD=build_dir, BINARY=binary,
+                           binary_version=lambda _: "0.173.0", build=fail_build),
+                patch("subprocess.check_output", return_value="0.179.0\n") as npm,
+            ):
+                with self.assertRaisesRegex(RuntimeError, "Unsupported patch"):
+                    update()
+                update(background=True)
+                self.assertEqual(npm.call_count, 1)
+            self.assertEqual(binary.read_bytes(), b"working Codex")
+
     def test_build_refreshes_release_lockfile_before_locked_build(self):
         build = runpy.run_path(str(LAUNCHER))["build"]
         with tempfile.TemporaryDirectory() as directory:
@@ -111,10 +164,39 @@ class NativeLauncherTests(unittest.TestCase):
 
     def test_forwarding_preserves_explicit_workspace_and_inline_arguments(self):
         launcher = runpy.run_path(str(LAUNCHER))
-        with patch("os.execv") as execute, patch.object(Path, "is_file", return_value=True):
+        with (
+            patch.dict(launcher["launch"].__globals__, start_background_update=lambda: None),
+            patch("os.execv") as execute,
+            patch.object(Path, "is_file", return_value=True),
+        ):
             launcher["launch"](["-C", "/path with spaces", "--no-alt-screen"])
         binary, arguments = execute.call_args.args
         self.assertEqual(arguments, [str(binary), "-C", "/path with spaces", "--no-alt-screen"])
+
+    def test_launch_preserves_cwd_for_shell_entry_and_gates_background_updates(self):
+        launcher = runpy.run_path(str(LAUNCHER))
+        root = launcher["ROOT"]
+        calls = []
+        with (
+            patch.dict(launcher["launch"].__globals__, start_background_update=lambda: calls.append(True)),
+            patch("os.execv") as execute,
+            patch.object(Path, "is_file", return_value=True),
+            patch.object(sys.stdin, "isatty", return_value=True),
+            patch.object(sys.stdout, "isatty", return_value=True),
+        ):
+            launcher["launch"]([], preserve_cwd=True)
+            binary, arguments = execute.call_args.args
+            self.assertEqual(arguments, [str(binary)])
+            self.assertEqual(len(calls), 1)
+
+            launcher["launch"]([], preserve_cwd=False)
+            binary, arguments = execute.call_args.args
+            self.assertEqual(arguments, [str(binary), "-C", str(root)])
+            self.assertEqual(len(calls), 2)
+
+            for skipped_args in (["--version"], ["--help"]):
+                launcher["launch"](skipped_args, preserve_cwd=True)
+            self.assertEqual(len(calls), 2)
 
     def test_patch_installs_panel_sources_and_is_idempotent(self):
         launcher = runpy.run_path(str(LAUNCHER))
