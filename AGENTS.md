@@ -1,5 +1,5 @@
-# Codex sürüm güncellemeleri
+# Codex Release Updates
 
-- Kullanıcı Codex’i güncellemek istediğinde resmî kararlı CLI sürümünü npm’deki `@openai/codex@latest` üzerinden doğrula ve `./codex-orchestra --update` ile Orchestra’yı da aynı sürüme getir.
-- Orchestra’nın `/orchestra` panelini, kayıtlı rol atamalarını ve terminaldeki `codex` bağlantısını koru. Resmî sürüm TUI kaynak düzenini değiştirdiyse yerel yamayı uyarla, testleri çalıştır ve güncellemeyi tekrar dene.
-- Yüklemeden önce derlenen sürümü doğrula. Başarılı yüklemeden sonra etkileşimli zsh’de `codex --version` çıktısını ve `/orchestra` panelini kontrol et. Derleme veya uyumluluk hatasında mevcut kurulumla devam et ve engeli bildir.
+- When the user wants to update Codex, verify the official stable CLI version via `@openai/codex@latest` on npm and update Orchestra to the same release with `./codex-orchestra --update`.
+- Preserve Orchestra's `/orchestra` panel, saved role assignments, and the terminal `codex` command setup. If the official release changed the TUI source layout, adapt the local patch, run the tests, and retry the update.
+- Verify the built version before installing. After a successful install, check `codex --version` and the `/orchestra` panel in an interactive zsh shell. On build or compatibility errors, keep the existing installation intact and report the blocker.
