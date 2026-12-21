@@ -66,16 +66,18 @@ On both Codex and Antigravity (`agy`), switching to a single model with `/model`
 
 ### Role Benchmarks & Saved Model Sets
 
-Use `./benchmark/orchestra-benchmark` (or `python3 -m benchmark`) to compare up to 3 candidate models per role (`chef`, `reasoning`, `execution`, `debugging`, and `testing`) across 3 synthetic read-only fixtures (requiring at least 2/3 correct answers to qualify) and save derived **Kalite**, **Token**, and **Ekonomik** sets to `$ORKESTRA_HOME/benchmark-results.json` (default `~/.orkestra/benchmark-results.json`):
+Use `./benchmark/orchestra-benchmark` (or `python3 -m benchmark`) to compare up to 3 candidate models per role (`chef`, `reasoning`, `execution`, `debugging`, and `testing`) across 3 synthetic read-only fixtures (requiring at least 2/3 correct answers to qualify) and save derived **Kalite**, **Token**, **Ekonomik**, and **Optimize** sets to `$ORKESTRA_HOME/benchmark-results.json` (default `~/.orkestra/benchmark-results.json`):
 
 ```sh
 ./benchmark/orchestra-benchmark run [--rates rates.json] candidates.json
 ./benchmark/orchestra-benchmark show [--json]
+./benchmark/orchestra-benchmark optimize
 ./benchmark/orchestra-benchmark check-catalog
 ```
 
 - `show` reads the saved benchmark record offline; `check-catalog` compares current provider catalogs against the saved fingerprint without invoking models or modifying saved sets.
-- Inside Codex, `/orchestra` → **Kayıtlı model setleri** lets you preview **Kalite**, **Token**, or **Ekonomik** merged over any unmeasured roles from your manual profile (`$CODEX_HOME/orchestra-role-models.json`). Selecting **Kaydet** writes the active snapshot to `$CODEX_HOME/orchestra-active-set.json` without overwriting the manual profile; choosing **Manuel** and saving removes the active overlay and restores your manual assignments.
+- **Optimize** first filters by correctness. It selects each provider's finalist with equal weights for elapsed time and reported tokens. It uses elapsed time to compare finalists from different providers. Run `optimize` to add or refresh this set from the saved benchmark without calling any models.
+- Inside Codex, `/orchestra` → **Kayıtlı model setleri** lets you preview a saved set merged over any unmeasured roles from your manual profile (`$CODEX_HOME/orchestra-role-models.json`). Selecting **Kaydet** writes the active snapshot to `$CODEX_HOME/orchestra-active-set.json` without overwriting the manual profile; choosing **Manuel** and saving removes the active overlay and restores your manual assignments.
 
 ## Bidirectional Orchestra from Antigravity (`agy`)
 

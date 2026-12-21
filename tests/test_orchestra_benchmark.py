@@ -209,6 +209,39 @@ class CandidateValidationTests(unittest.TestCase):
 
 
 class OptimizerTests(unittest.TestCase):
+    def test_optimized_balances_time_and_tokens_after_filtering_by_accuracy(self):
+        def result(model, time, tokens, flags=(True, True, True), provider="codex"):
+            return bench.build_candidate_result(
+                "chef",
+                bench.CandidateSpec(provider, model),
+                _make_trials("chef", flags, latency_ms=time, tokens=tokens, tokens_verified=True),
+            )
+
+        fast = result("fast", 10, 100)
+        balanced = result("balanced", 12, 12)
+        lean = result("lean", 100, 10)
+        alternatives = bench.optimize_profiles([lean, fast, balanced]).profiles
+        self.assertEqual(alternatives["quality"]["chef"]["model"], "fast")
+        self.assertEqual(alternatives["token_savings"]["chef"]["model"], "lean")
+        self.assertEqual(alternatives["optimized"]["chef"]["model"], "balanced")
+
+        less_accurate = result("less-accurate", 1, 1, (True, True, False), "antigravity")
+        unknown = result("missing-tokens", 1, None)
+        self.assertEqual(
+            bench.optimize_profiles([less_accurate, unknown, balanced]).profiles["optimized"]["chef"]["model"],
+            "balanced",
+        )
+        incomplete = bench.build_candidate_result(
+            "chef", balanced.candidate, balanced.trials[:2],
+        )
+        self.assertNotIn("chef", bench.optimize_profiles([incomplete]).profiles["optimized"])
+        for tokens in (1, 10000):
+            slower_provider = result("other", 13, tokens, provider="antigravity")
+            self.assertEqual(
+                bench.optimize_profiles([slower_provider, balanced]).profiles["optimized"]["chef"]["model"],
+                "balanced",
+            )
+
     def test_unknown_metric_excluded_before_quality_ranking_in_token_and_economic(self):
         # Unknown 3/3 must win quality, but be eliminated BEFORE quality ranking
         # in token_savings and economic so known 2/3 wins those sets.
@@ -359,6 +392,25 @@ class OptimizerTests(unittest.TestCase):
 
 
 class BenchmarkStoreTests(unittest.TestCase):
+    def test_legacy_record_can_be_optimized_with_verified_tool_roles(self):
+        original = self._sample_run().to_dict()
+        original["profiles"].pop("optimized")
+        original["omitted_roles"].pop("optimized")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / bench.DEFAULT_STORE_FILENAME
+            path.write_text(json.dumps(original), encoding="utf-8")
+            legacy = bench.load_benchmark_run(path)
+            self.assertNotIn("optimized", legacy.profiles)
+            verified = {"computer_use": {"provider": "codex", "model": "m1", "effort": "medium"}}
+            updated = bench.refresh_optimized_profile(legacy, verified_tool_roles=verified)
+            bench.save_benchmark_run(path, updated)
+            loaded = bench.load_benchmark_run(path)
+            self.assertEqual(loaded.run_id, legacy.run_id)
+            self.assertEqual(loaded.results, legacy.results)
+            self.assertEqual(loaded.profiles["quality"], legacy.profiles["quality"])
+            self.assertEqual(loaded.profiles["optimized"]["computer_use"], verified["computer_use"])
+            self.assertEqual(bench.refresh_optimized_profile(loaded), loaded)
+
     def _sample_run(self) -> bench.BenchmarkRun:
         fingerprint = bench.compute_catalog_fingerprint({"codex": [{"model": "m1"}]})
         results = [

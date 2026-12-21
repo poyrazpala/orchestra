@@ -21,6 +21,7 @@ from benchmark.orchestra_benchmark import (
     BenchmarkValidationError,
     CandidateResult,
     CandidateSpec,
+    OPTIMIZED_ROLES,
     PROVIDERS,
     PROFILE_NAMES,
     RawTrialResponse,
@@ -30,6 +31,7 @@ from benchmark.orchestra_benchmark import (
     default_benchmark_store_path,
     load_benchmark_run,
     normalize_trial_metric,
+    refresh_optimized_profile,
     save_benchmark_run,
     validate_candidate,
     validate_candidates_by_role,
@@ -528,11 +530,13 @@ def format_show_text(run: BenchmarkRun) -> str:
         "profiles:",
     ]
     for profile in PROFILE_NAMES:
+        if profile not in run.profiles:
+            continue
         assignments = run.profiles[profile]
         omitted = run.omitted_roles[profile]
         assigned_text = ", ".join(
             f"{role}={_fmt_candidate(assignments[role])}"
-            for role in BENCHMARK_ROLES
+            for role in OPTIMIZED_ROLES
             if role in assignments
         ) or "none"
         omitted_text = ", ".join(omitted) if omitted else "none"
@@ -584,6 +588,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Emit compact machine-readable DTO preserving profiles schema v2.0.",
     )
 
+    sub.add_parser("optimize", help="Recalculate the saved Optimize set without calling models.")
+
     sub.add_parser(
         "check-catalog",
         help="Compare current model catalogs against saved fingerprint without modifying sets.",
@@ -613,6 +619,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
             else:
                 print(format_show_text(run))
+            return 0
+        if args.command == "optimize":
+            path = default_benchmark_store_path()
+            run = refresh_optimized_profile(load_benchmark_run(path))
+            save_benchmark_run(path, run)
+            print(format_show_text(run))
             return 0
         if args.command == "check-catalog":
             result = check_catalog()

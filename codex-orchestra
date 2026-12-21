@@ -270,8 +270,8 @@ def apply_fast_build_defaults(cargo_env):
     except (AttributeError, ValueError, OSError):
         ram_bytes = 0
     if 0 < ram_bytes <= 12 * 1024 ** 3:
-        # Cap parallel rustc processes on <=12 GB Macs (1 when LTO is active, 2 otherwise).
-        low_mem_jobs = "2" if cargo_env.get("CARGO_PROFILE_RELEASE_LTO") in {"off", "false"} else "1"
+        # Cap parallel rustc processes on <=12 GB Macs (1 when LTO is active, 4 otherwise).
+        low_mem_jobs = "4" if cargo_env.get("CARGO_PROFILE_RELEASE_LTO") in {"off", "false"} else "1"
         cargo_env.setdefault("CARGO_BUILD_JOBS", low_mem_jobs)
 
 

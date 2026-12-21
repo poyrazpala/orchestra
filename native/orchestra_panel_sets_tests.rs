@@ -63,6 +63,59 @@ async fn sets_row_is_appended_after_save_preserving_order() {
 }
 
 #[tokio::test]
+async fn optimized_set_previews_tool_role_and_saves_only_the_overlay() {
+    let (mut chat, mut events, _operations) = chat_with_thread().await;
+    let manual_path = chat.config.codex_home.join("orchestra-role-models.json");
+    let overlay_path = chat.config.codex_home.join(ACTIVE_SET_FILE);
+    std::fs::write(&manual_path, MANUAL_PROFILE_JSON).unwrap();
+
+    let store_dir = tempfile::tempdir().unwrap();
+    let store_file = benchmark_path(store_dir.path());
+    let mut data: serde_json::Value = serde_json::from_str(BENCHMARK_V2_JSON).unwrap();
+    data["profiles"]["optimized"] = serde_json::json!({
+        "computer_use": {"provider": "codex", "model": "balanced-ui", "effort": "medium"}
+    });
+    std::fs::write(&store_file, data.to_string()).unwrap();
+    let store = crate::chatwidget::orchestra_panel::load_benchmark_store(&store_file).unwrap();
+
+    chat.open_orchestra_panel(None);
+    press_down(&mut chat, SAVE_DOWNS + 1);
+    chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
+    let E::Sets(draft) = orchestra_events(&mut events).pop().expect("sets event") else {
+        panic!("expected sets event");
+    };
+    chat.bottom_pane
+        .show_selection_view(crate::chatwidget::orchestra_panel::sets_picker(
+            draft,
+            Ok(store),
+        ));
+    assert!(render_bottom_popup(&chat, 100).contains("Optimize"));
+    let selected = press_char(&mut chat, &mut events, '4');
+    assert!(matches!(
+        selected,
+        E::SelectSet {
+            kind: BenchmarkSetKind::Optimized,
+            ..
+        }
+    ));
+    chat.handle_orchestra_panel_event(selected);
+    let preview = render_bottom_popup(&chat, 100);
+    assert!(preview.contains("Set: Optimize (run-1)"), "{preview}");
+    assert!(preview.contains("balanced-ui"), "{preview}");
+    assert!(!overlay_path.exists());
+    let save = press_char(&mut chat, &mut events, '9');
+    chat.handle_orchestra_panel_event(save);
+    let overlay: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(overlay_path).unwrap()).unwrap();
+    assert_eq!(overlay["set"], "optimized");
+    assert_eq!(overlay["roles"]["computer_use"]["model"], "balanced-ui");
+    assert_eq!(
+        std::fs::read_to_string(manual_path).unwrap(),
+        MANUAL_PROFILE_JSON
+    );
+}
+
+#[tokio::test]
 async fn set_selection_previews_with_manual_merge_and_save_writes_only_overlay() {
     let (mut chat, mut events, mut operations) = chat_with_thread().await;
     let manual_path = chat.config.codex_home.join("orchestra-role-models.json");

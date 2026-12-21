@@ -15,16 +15,23 @@ pub(crate) enum BenchmarkSetKind {
     Quality,
     TokenSavings,
     Economic,
+    Optimized,
 }
 
 impl BenchmarkSetKind {
-    pub(crate) const ALL: [Self; 3] = [Self::Quality, Self::TokenSavings, Self::Economic];
+    pub(crate) const ALL: [Self; 4] = [
+        Self::Quality,
+        Self::TokenSavings,
+        Self::Economic,
+        Self::Optimized,
+    ];
 
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Quality => "Kalite",
             Self::TokenSavings => "Token",
             Self::Economic => "Ekonomik",
+            Self::Optimized => "Optimize",
         }
     }
 
@@ -33,6 +40,7 @@ impl BenchmarkSetKind {
             Self::Quality => "Quality",
             Self::TokenSavings => "Token",
             Self::Economic => "Ekonomik",
+            Self::Optimized => "Süre ve token dengesi",
         }
     }
 }
@@ -100,6 +108,8 @@ struct BenchmarkProfiles {
     quality: Assignments,
     token_savings: Assignments,
     economic: Assignments,
+    #[serde(default)]
+    optimized: Option<Assignments>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -109,14 +119,16 @@ pub(crate) struct BenchmarkStore {
     quality: Assignments,
     token_savings: Assignments,
     economic: Assignments,
+    optimized: Option<Assignments>,
 }
 
 impl BenchmarkStore {
-    pub(super) fn profile(&self, kind: BenchmarkSetKind) -> &Assignments {
+    pub(super) fn profile(&self, kind: BenchmarkSetKind) -> Option<&Assignments> {
         match kind {
-            BenchmarkSetKind::Quality => &self.quality,
-            BenchmarkSetKind::TokenSavings => &self.token_savings,
-            BenchmarkSetKind::Economic => &self.economic,
+            BenchmarkSetKind::Quality => Some(&self.quality),
+            BenchmarkSetKind::TokenSavings => Some(&self.token_savings),
+            BenchmarkSetKind::Economic => Some(&self.economic),
+            BenchmarkSetKind::Optimized => self.optimized.as_ref(),
         }
     }
 }
@@ -370,9 +382,17 @@ pub(crate) fn load_benchmark_store(path: &Path) -> Result<BenchmarkStore, String
     validate_assignments(&parsed.profiles.quality)?;
     validate_assignments(&parsed.profiles.token_savings)?;
     validate_assignments(&parsed.profiles.economic)?;
+    if let Some(optimized) = &parsed.profiles.optimized {
+        validate_assignments(optimized)?;
+    }
     if parsed.profiles.quality.is_empty()
         && parsed.profiles.token_savings.is_empty()
         && parsed.profiles.economic.is_empty()
+        && parsed
+            .profiles
+            .optimized
+            .as_ref()
+            .is_none_or(Assignments::is_empty)
     {
         return Err("Kayıtlı benchmark setleri boş.".into());
     }
@@ -382,6 +402,7 @@ pub(crate) fn load_benchmark_store(path: &Path) -> Result<BenchmarkStore, String
         quality: parsed.profiles.quality,
         token_savings: parsed.profiles.token_savings,
         economic: parsed.profiles.economic,
+        optimized: parsed.profiles.optimized,
     })
 }
 
@@ -402,7 +423,9 @@ pub(crate) fn sets_picker(
     let subtitle = match store_result {
         Ok(store) => {
             for kind in BenchmarkSetKind::ALL {
-                let roles = store.profile(kind);
+                let Some(roles) = store.profile(kind) else {
+                    continue;
+                };
                 let description = if roles.is_empty() {
                     format!("{} · atama yok · {}", kind.key_label(), store.run_id)
                 } else {

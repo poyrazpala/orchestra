@@ -152,6 +152,21 @@ class NativeLauncherTests(unittest.TestCase):
             self.assertEqual(captured_env.get("CARGO_INCREMENTAL"), "1")
             self.assertEqual(binary.read_bytes(), b"fast built codex")
 
+    def test_low_memory_mac_caps_parallel_cargo_jobs_at_four(self):
+        apply_defaults = runpy.run_path(str(LAUNCHER))["apply_fast_build_defaults"]
+        with patch("os.sysconf", side_effect=lambda name: 4096 if name == "SC_PAGE_SIZE" else 2 * 1024 ** 2):
+            off_env = {}
+            apply_defaults(off_env)
+            self.assertEqual(off_env["CARGO_BUILD_JOBS"], "4")
+
+            lto_env = {"CARGO_PROFILE_RELEASE_LTO": "thin"}
+            apply_defaults(lto_env)
+            self.assertEqual(lto_env["CARGO_BUILD_JOBS"], "1")
+
+            override_env = {"CARGO_BUILD_JOBS": "6"}
+            apply_defaults(override_env)
+            self.assertEqual(override_env["CARGO_BUILD_JOBS"], "6")
+
     def test_build_diagnostic_identifies_missing_rust(self):
         with tempfile.TemporaryDirectory() as directory:
             result = subprocess.run(

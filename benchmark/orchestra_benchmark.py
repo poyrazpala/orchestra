@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import errno
 import hashlib
@@ -15,7 +15,7 @@ from tempfile import NamedTemporaryFile
 from typing import Any, Mapping, Protocol, Sequence
 import uuid
 
-from benchmark.orchestra_benchmark_cases import BENCHMARK_ROLES, BenchmarkCase, SUITE_VERSION
+from benchmark.orchestra_benchmark_cases import BENCHMARK_ROLES, BenchmarkCase, SUITE_VERSION, list_case_ids
 
 
 SCHEMA_VERSION = "2.0"
@@ -24,7 +24,10 @@ DEFAULT_STORE_FILENAME = "benchmark-results.json"
 PROVIDERS: tuple[str, ...] = ("codex", "antigravity", "opencode")
 MAX_CANDIDATES_PER_ROLE = 3
 MIN_PASS_COUNT = 2
-PROFILE_NAMES: tuple[str, ...] = ("quality", "token_savings", "economic")
+LEGACY_PROFILES = ("quality", "token_savings", "economic")
+PROFILE_NAMES = (*LEGACY_PROFILES, "optimized")
+TOOL_ROLES = ("research", "image_generation", "computer_use")
+OPTIMIZED_ROLES = (*BENCHMARK_ROLES, *TOOL_ROLES)
 
 VALID_EFFORTS_COMMON: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
 VALID_EFFORTS_CODEX: tuple[str, ...] = (
@@ -266,7 +269,13 @@ def validate_candidate(
     candidate: CandidateSpec | Mapping[str, Any],
 ) -> CandidateSpec:
     """Validate one candidate against provider, model, and effort rules."""
-    valid_role = validate_role(role)
+    return _validate_assignment(validate_role(role), candidate)
+
+
+def _validate_assignment(
+    valid_role: str,
+    candidate: CandidateSpec | Mapping[str, Any],
+) -> CandidateSpec:
     if isinstance(candidate, CandidateSpec):
         raw: dict[str, Any] = candidate.to_assignment()
     elif isinstance(candidate, Mapping):
@@ -331,18 +340,22 @@ def validate_candidates_by_role(
     return validated
 
 
-def validate_flat_assignments(assignments: Mapping[str, Any]) -> dict[str, dict[str, str]]:
+def validate_flat_assignments(
+    assignments: Mapping[str, Any],
+    *,
+    allowed_roles: Sequence[str] = BENCHMARK_ROLES,
+) -> dict[str, dict[str, str]]:
     """Validate flat Orchestra role assignments (effort omitted when absent)."""
     _require(isinstance(assignments, Mapping), "assignments must be an object.")
     normalized: dict[str, dict[str, str]] = {}
     for role, selection in assignments.items():
-        valid_role = validate_role(role)
-        _require(isinstance(selection, Mapping), f"{valid_role} assignment must be an object.")
+        _require(role in allowed_roles, f"Invalid role: {role!r}.")
+        _require(isinstance(selection, Mapping), f"{role} assignment must be an object.")
         _require(
             not ("effort" in selection and selection["effort"] is None),
-            f"{valid_role} flat assignment must omit effort instead of null.",
+            f"{role} flat assignment must omit effort instead of null.",
         )
-        normalized[valid_role] = validate_candidate(valid_role, selection).to_assignment()
+        normalized[role] = _validate_assignment(role, selection).to_assignment()
     return normalized
 
 
@@ -475,23 +488,66 @@ def _rank_key(profile: str, item: CandidateResult) -> tuple[Any, ...]:
     raise BenchmarkValidationError(f"Unknown profile: {profile!r}.")
 
 
+def _latency_key(item: CandidateResult) -> tuple[bool, int, str]:
+    latency = item.known_latency_ms
+    return (not latency, latency or 0, item.candidate.candidate_id)
+
+
+def _balanced_winner(pool: Sequence[CandidateResult]) -> CandidateResult:
+    """Balance verified time and token counts within a provider, then compare time."""
+    best_pass_count = max(item.pass_count for item in pool)
+    by_provider: dict[str, list[CandidateResult]] = {}
+    for item in pool:
+        if item.pass_count == best_pass_count:
+            by_provider.setdefault(item.candidate.provider, []).append(item)
+
+    finalists = []
+    for candidates in by_provider.values():
+        measured = [
+            item for item in candidates
+            if item.known_latency_ms
+            and item.known_total_tokens
+            and all(trial.tokens_verified for trial in item.trials)
+        ]
+        if len(measured) < 2:
+            finalists.append(min(measured or candidates, key=_latency_key))
+            continue
+        fastest = min(item.known_latency_ms for item in measured)
+        fewest_tokens = min(item.known_total_tokens for item in measured)
+        finalists.append(min(
+            measured,
+            key=lambda item: (
+                -(fastest / item.known_latency_ms + fewest_tokens / item.known_total_tokens),
+                _latency_key(item),
+            ),
+        ))
+    return min(finalists, key=_latency_key)
+
+
 def _optimize_grouped(grouped: Mapping[str, list[CandidateResult]]) -> OptimizationResult:
     profiles: dict[str, dict[str, dict[str, str]]] = {}
     omitted_roles: dict[str, tuple[str, ...]] = {}
     for profile in PROFILE_NAMES:
         assignments: dict[str, dict[str, str]] = {}
         omitted: list[str] = []
-        for role in BENCHMARK_ROLES:
-            pool = [item for item in grouped[role] if item.eligible]
+        roles = OPTIMIZED_ROLES if profile == "optimized" else BENCHMARK_ROLES
+        for role in roles:
+            pool = [item for item in grouped.get(role, ()) if item.eligible]
             # Exclude unknown telemetry BEFORE quality ranking for token/economic profiles.
             if profile == "token_savings":
                 pool = [item for item in pool if item.known_total_tokens is not None]
             elif profile == "economic":
                 pool = [item for item in pool if item.known_cost_usd is not None]
+            elif profile == "optimized" and pool:
+                expected_cases = set(list_case_ids(role))
+                pool = [item for item in pool if {trial.case_id for trial in item.trials} == expected_cases]
             if not pool:
                 omitted.append(role)
                 continue
-            winner = min(pool, key=lambda item: _rank_key(profile, item))
+            winner = (
+                _balanced_winner(pool) if profile == "optimized"
+                else min(pool, key=lambda item: _rank_key(profile, item))
+            )
             assignments[role] = winner.candidate.to_assignment()
         profiles[profile] = assignments
         omitted_roles[profile] = tuple(omitted)
@@ -499,9 +555,30 @@ def _optimize_grouped(grouped: Mapping[str, list[CandidateResult]]) -> Optimizat
 
 
 def optimize_profiles(results: Sequence[CandidateResult]) -> OptimizationResult:
-    """Select quality, token_savings, and economic flat assignment sets."""
+    """Select flat assignment sets from a benchmark's measured candidates."""
     _, grouped = _normalize_results(results)
     return _optimize_grouped(grouped)
+
+
+def refresh_optimized_profile(
+    run: BenchmarkRun, *, verified_tool_roles: Mapping[str, Any] | None = None
+) -> BenchmarkRun:
+    """Recalculate Optimize, preserving the run and any separately verified tool roles."""
+    optimized = optimize_profiles(run.results).profiles["optimized"]
+    stored_tool_roles = {
+        role: item for role, item in run.profiles.get("optimized", {}).items()
+        if role in TOOL_ROLES
+    }
+    tool_roles = stored_tool_roles if verified_tool_roles is None else verified_tool_roles
+    optimized.update(validate_flat_assignments(tool_roles, allowed_roles=TOOL_ROLES))
+    return replace(
+        run,
+        profiles={**run.profiles, "optimized": optimized},
+        omitted_roles={
+            **run.omitted_roles,
+            "optimized": tuple(role for role in OPTIMIZED_ROLES if role not in optimized),
+        },
+    )
 
 
 def compute_catalog_fingerprint(catalog: Mapping[str, Any]) -> str:
@@ -612,15 +689,27 @@ def _validate_run_dict(data: Any) -> BenchmarkRun:
             raw_entries.append((item.get("role"), item.get("candidate"), item.get("trials")))
         results, _ = _normalize_raw_results(raw_entries)
 
-        _require(set(raw_profiles.keys()) == set(PROFILE_NAMES), f"profiles keys must be {PROFILE_NAMES}.")
-        profiles = {p: validate_flat_assignments(raw_profiles[p]) for p in PROFILE_NAMES}
+        profile_names = tuple(p for p in PROFILE_NAMES if p in raw_profiles)
+        _require(
+            set(raw_profiles) in (set(LEGACY_PROFILES), set(PROFILE_NAMES)),
+            f"profiles keys must be {LEGACY_PROFILES} or {PROFILE_NAMES}.",
+        )
+        profiles = {
+            p: validate_flat_assignments(
+                raw_profiles[p],
+                allowed_roles=OPTIMIZED_ROLES if p == "optimized" else BENCHMARK_ROLES,
+            )
+            for p in profile_names
+        }
 
-        _require(set(raw_omitted.keys()) == set(PROFILE_NAMES), f"omitted_roles keys must be {PROFILE_NAMES}.")
+        _require(set(raw_omitted) == set(raw_profiles), "omitted_roles keys must match profiles.")
         omitted_roles: dict[str, tuple[str, ...]] = {}
-        for p in PROFILE_NAMES:
+        for p in profile_names:
             roles = raw_omitted[p]
             _require(isinstance(roles, list), f"omitted_roles.{p} must be a list.")
-            omitted_roles[p] = tuple(validate_role(r) for r in roles)
+            allowed_roles = OPTIMIZED_ROLES if p == "optimized" else BENCHMARK_ROLES
+            _require(all(role in allowed_roles for role in roles), f"Invalid omitted role in {p}.")
+            omitted_roles[p] = tuple(roles)
     except BenchmarkValidationError as exc:
         raise BenchmarkStoreError(f"Corrupt benchmark record: {exc}") from exc
 
