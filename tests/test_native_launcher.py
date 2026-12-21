@@ -305,3 +305,76 @@ class NativeLauncherTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 launcher["apply_patch"](source)
             self.assertEqual(first_path.read_text(), original)
+
+    def test_build_cleans_up_temp_source_and_target_after_install(self):
+        build = runpy.run_path(str(LAUNCHER))["build"]
+        with tempfile.TemporaryDirectory() as directory:
+            native = Path(directory)
+            workspace = native / "source" / "codex-rs"
+            workspace.mkdir(parents=True)
+            (workspace / "Cargo.lock").write_text('[[package]]\nname = "codex-cli"\nversion = "0.173.0"\n')
+            old_source = native / "source-rust-v0.170.0"
+            old_source.mkdir()
+            checked = native / "update.checked"
+            checked.touch()
+            binary = native / "codex"
+
+            def run_cargo(command, *, cwd=None, check, env=None):
+                target = command[command.index("--target-dir") + 1]
+                executable = Path(target) / "release" / "codex"
+                executable.parent.mkdir(parents=True)
+                executable.write_bytes(b"built codex")
+
+            with (
+                patch.dict(
+                    build.__globals__,
+                    BUILD=native,
+                    BINARY=binary,
+                    rust_cargo=lambda: "cargo",
+                    apply_patch=lambda source: None,
+                ),
+                patch("shutil.which", return_value="git"),
+                patch.dict(os.environ, {}, clear=True),
+                patch("subprocess.check_output", return_value="release-commit\n"),
+                patch("subprocess.run", side_effect=run_cargo),
+            ):
+                build()
+            self.assertEqual(binary.read_bytes(), b"built codex")
+            self.assertTrue((native / "build.lock").is_file())
+            self.assertTrue(checked.is_file())
+            self.assertFalse((native / "target").exists())
+            self.assertFalse((native / "source").exists())
+            self.assertFalse(old_source.exists())
+
+    def test_build_preserves_cache_when_keep_env_is_set(self):
+        build = runpy.run_path(str(LAUNCHER))["build"]
+        with tempfile.TemporaryDirectory() as directory:
+            native = Path(directory)
+            workspace = native / "source" / "codex-rs"
+            workspace.mkdir(parents=True)
+            (workspace / "Cargo.lock").write_text('[[package]]\nname = "codex-cli"\nversion = "0.173.0"\n')
+            binary = native / "codex"
+
+            def run_cargo(command, *, cwd=None, check, env=None):
+                target = command[command.index("--target-dir") + 1]
+                executable = Path(target) / "release" / "codex"
+                executable.parent.mkdir(parents=True)
+                executable.write_bytes(b"cached codex")
+
+            with (
+                patch.dict(
+                    build.__globals__,
+                    BUILD=native,
+                    BINARY=binary,
+                    rust_cargo=lambda: "cargo",
+                    apply_patch=lambda source: None,
+                ),
+                patch("shutil.which", return_value="git"),
+                patch.dict(os.environ, {"ORKESTRA_KEEP_BUILD_CACHE": "1"}, clear=True),
+                patch("subprocess.check_output", return_value="release-commit\n"),
+                patch("subprocess.run", side_effect=run_cargo),
+            ):
+                build()
+            self.assertEqual(binary.read_bytes(), b"cached codex")
+            self.assertTrue((native / "target").is_dir())
+            self.assertTrue((native / "source").is_dir())

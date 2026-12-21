@@ -36,7 +36,7 @@ fn submitted_texts(operations: &mut tokio::sync::mpsc::UnboundedReceiver<Op>) ->
 }
 
 const ROLES: [&str; 8] = [
-    "Chef",
+    "Chief",
     "Reasoning",
     "Execution",
     "Debugging",
@@ -84,7 +84,7 @@ async fn bare_orchestra_opens_assignment_screen_without_workflow_actions() {
     let popup = render_bottom_popup(&chat, /*width*/ 100);
     assert!(panel_is_open(&chat), "{popup}");
     assert!(popup.contains("Rol modelleri"), "{popup}");
-    assert!(popup.contains("› 1. Chef"), "{popup}");
+    assert!(popup.contains("› 1. Chief"), "{popup}");
     assert!(popup.contains("Atanmadı"), "{popup}");
     assert!(popup.contains("Kaydet"), "{popup}");
     assert!(popup.contains("Research"), "{popup}");
@@ -377,7 +377,10 @@ async fn opencode_is_enabled_only_for_execution_and_assigns_without_effort_step(
     let providers_event = press(&mut chat, '2');
     chat.handle_orchestra_panel_event(providers_event);
     let reasoning_popup = render_bottom_popup(&chat, 100);
-    assert!(reasoning_popup.contains("OpenCode CLI"), "{reasoning_popup}");
+    assert!(
+        reasoning_popup.contains("OpenCode CLI"),
+        "{reasoning_popup}"
+    );
     assert!(
         reasoning_popup.contains("OpenCode CLI yalnızca Execution rolü için kullanılır."),
         "{reasoning_popup}"
@@ -392,7 +395,10 @@ async fn opencode_is_enabled_only_for_execution_and_assigns_without_effort_step(
     let exec_popup = render_bottom_popup(&chat, 100);
     assert!(exec_popup.contains("OpenCode CLI"), "{exec_popup}");
     assert!(exec_popup.contains("Antigravity CLI"), "{exec_popup}");
-    assert!(!exec_popup.contains("Codex CLI veya OpenCode CLI"), "{exec_popup}");
+    assert!(
+        !exec_popup.contains("Codex CLI veya OpenCode CLI"),
+        "{exec_popup}"
+    );
 
     // Selecting an OpenCode model skips effort selection and returns directly to the role list.
     let models: Vec<CatalogModel> =
@@ -407,7 +413,10 @@ async fn opencode_is_enabled_only_for_execution_and_assigns_without_effort_step(
         role_popup.contains("OpenCode CLI · opencode/big-pickle"),
         "{role_popup}"
     );
-    assert!(!role_popup.contains("big-pickle · varsayılan"), "{role_popup}");
+    assert!(
+        !role_popup.contains("big-pickle · varsayılan"),
+        "{role_popup}"
+    );
 
     let save = press(&mut chat, '9');
     chat.handle_orchestra_panel_event(save);
@@ -481,9 +490,14 @@ async fn every_role_allows_antigravity_in_provider_picker() {
     };
 
     for (key, expected_role) in [
-        ('1', Role::Chef), ('2', Role::Reasoning), ('3', Role::Execution),
-        ('4', Role::Debugging), ('5', Role::Testing), ('6', Role::Research),
-        ('7', Role::ImageGeneration), ('8', Role::ComputerUse),
+        ('1', Role::Chef),
+        ('2', Role::Reasoning),
+        ('3', Role::Execution),
+        ('4', Role::Debugging),
+        ('5', Role::Testing),
+        ('6', Role::Research),
+        ('7', Role::ImageGeneration),
+        ('8', Role::ComputerUse),
     ] {
         chat.open_orchestra_panel(None);
         let providers_event = press(&mut chat, key);
@@ -504,3 +518,35 @@ async fn every_role_allows_antigravity_in_provider_picker() {
         );
     }
 }
+
+#[tokio::test]
+async fn chief_label_keeps_chef_key_and_shows_role_guide() {
+    use crate::chatwidget::orchestra_panel::Role;
+    assert_eq!(serde_json::to_string(&Role::Chef).unwrap(), r#""chef""#);
+
+    let (mut chat, mut events, _operations) = chat_with_thread().await;
+    let mut press = |chat: &mut ChatWidget, key| {
+        chat.handle_key_event(KeyEvent::from(KeyCode::Char(key)));
+        orchestra_events(&mut events).pop().expect("picker event")
+    };
+
+    chat.open_orchestra_panel(None);
+    let providers_event = press(&mut chat, '1');
+    chat.handle_orchestra_panel_event(providers_event);
+    let popup = render_bottom_popup(&chat, 100);
+    assert!(popup.contains("Chief"), "{popup}");
+    assert!(popup.contains("Astra/Carbon"), "{popup}");
+    assert!(popup.contains("Neon"), "{popup}");
+
+    chat.open_orchestra_panel(None);
+    let providers_event = press(&mut chat, '7');
+    chat.handle_orchestra_panel_event(providers_event);
+    let image_popup = render_bottom_popup(&chat, 100);
+    assert!(
+        image_popup.contains("görsel üretim aracını kontrol et"),
+        "{image_popup}"
+    );
+}
+
+#[path = "orchestra_panel_sets_tests.rs"]
+mod orchestra_panel_sets_tests;

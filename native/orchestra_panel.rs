@@ -9,6 +9,15 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
 
+#[path = "orchestra_panel_guides.rs"]
+mod orchestra_panel_guides;
+#[path = "orchestra_panel_sets.rs"]
+mod orchestra_panel_sets;
+pub(crate) use orchestra_panel_sets::BenchmarkSetKind;
+#[cfg(test)]
+pub(crate) use orchestra_panel_sets::{ACTIVE_SET_FILE, load_benchmark_store, sets_picker};
+use orchestra_panel_sets::{ActiveSetSnapshot, DraftSource};
+
 pub(crate) const ORCHESTRA_PANEL_VIEW_ID: &str = "orchestra-panel";
 pub(crate) const ORCHESTRA_PANEL_TITLE: &str = "Orkestra";
 const ORCHESTRA_PANEL_SUBTITLE: &str =
@@ -32,6 +41,15 @@ pub(crate) enum OrchestraPanelEvent {
     ),
     Models(RoleDraft, Role, Provider, Arc<[CatalogModel]>),
     Efforts(RoleDraft, Role, Provider, Arc<[CatalogModel]>, usize),
+    Sets(RoleDraft),
+    SelectSet {
+        draft: RoleDraft,
+        kind: BenchmarkSetKind,
+        run_id: String,
+        created_at: String,
+        roles: Assignments,
+    },
+    SelectManual(RoleDraft),
     Save(RoleDraft),
 }
 
@@ -53,7 +71,7 @@ pub(crate) enum Role {
 impl Role {
     fn label(self) -> &'static str {
         match self {
-            Self::Chef => "Chef",
+            Self::Chef => "Chief",
             Self::ComputerUse => "Computer Use",
             Self::Reasoning => "Reasoning",
             Self::Execution => "Execution",
@@ -93,19 +111,20 @@ impl Provider {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Assignment {
+pub(crate) struct Assignment {
     provider: Provider,
     model: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     effort: Option<String>,
 }
 
-type Assignments = BTreeMap<Role, Assignment>;
+pub(crate) type Assignments = BTreeMap<Role, Assignment>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RoleDraft {
     request: Option<String>,
     roles: Assignments,
+    source: DraftSource,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -194,28 +213,27 @@ fn normalized_request(request: Option<String>) -> Option<String> {
 
 impl ChatWidget {
     fn read_orchestra_roles(&self) -> Result<Assignments, String> {
-        let bytes = match std::fs::read(self.config.codex_home.join(PROFILE)) {
-            Ok(bytes) => bytes,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Assignments::new()),
-            Err(err) => return Err(err.to_string()),
-        };
-        let roles: Assignments = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-        if roles.iter().any(|(role, a)| {
-            a.model.trim().is_empty()
-                || a.model.chars().any(char::is_control)
-                || a.effort
-                    .as_ref()
-                    .is_some_and(|e| e.trim().is_empty() || e.chars().any(char::is_control))
-                || (a.provider == Provider::OpenCode
-                    && (*role != Role::Execution || a.effort.is_some()))
-        }) {
-            return Err("Rol ataması geçersiz.".into());
-        }
-        Ok(roles)
+        orchestra_panel_sets::read_effective_roles(&self.config.codex_home)
     }
 
     pub(crate) fn is_orchestra_paused(&self) -> bool {
         self.config.codex_home.join(PAUSED_MARKER).is_file()
+    }
+
+    fn read_pause_marker(&self) -> std::io::Result<Option<Vec<u8>>> {
+        let marker = self.config.codex_home.join(PAUSED_MARKER);
+        let metadata = match std::fs::symlink_metadata(&marker) {
+            Ok(metadata) => metadata,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err),
+        };
+        if !metadata.file_type().is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "orchestra-paused normal bir dosya değil",
+            ));
+        }
+        std::fs::read(marker).map(Some)
     }
 
     fn set_orchestra_paused(&self, paused: bool) -> std::io::Result<()> {
@@ -229,6 +247,24 @@ impl ChatWidget {
                 Err(err) => Err(err),
             }
         }
+    }
+
+    fn save_and_unpause_orchestra(&self, draft: &RoleDraft) -> std::io::Result<bool> {
+        let previous_pause = self.read_pause_marker()?;
+        let was_paused = previous_pause.is_some();
+        if was_paused {
+            self.set_orchestra_paused(false)?;
+        }
+        if let Err(err) = self.save_orchestra_draft(draft) {
+            if let Some(bytes) = previous_pause {
+                let _ = orchestra_panel_sets::write_bytes_atomic(
+                    &self.config.codex_home.join(PAUSED_MARKER),
+                    &bytes,
+                );
+            }
+            return Err(err);
+        }
+        Ok(was_paused)
     }
 
     /// Pause Orchestra when the user explicitly selects a single model via `/model`.
@@ -330,13 +366,26 @@ impl ChatWidget {
         });
     }
 
-    fn save_orchestra_roles(&self, roles: &Assignments) -> std::io::Result<()> {
+    fn save_orchestra_draft(&self, draft: &RoleDraft) -> std::io::Result<()> {
         let home = self.config.codex_home.as_path();
-        let file = tempfile::NamedTempFile::new_in(home)?;
-        serde_json::to_writer_pretty(file.as_file(), roles)?;
-        file.as_file().sync_all()?;
-        file.persist(home.join(PROFILE))?;
-        Ok(())
+        match &draft.source {
+            DraftSource::Manual => {
+                orchestra_panel_sets::save_manual_and_clear_overlay(home, &draft.roles)
+            }
+            DraftSource::Set {
+                kind,
+                run_id,
+                created_at,
+            } => {
+                let snapshot = ActiveSetSnapshot::new(
+                    *kind,
+                    run_id.clone(),
+                    created_at.clone(),
+                    draft.roles.clone(),
+                );
+                orchestra_panel_sets::save_active_set(home, &snapshot)
+            }
+        }
     }
 
     fn role_picker(&mut self, draft: RoleDraft, notice: Option<String>) {
@@ -369,24 +418,32 @@ impl ChatWidget {
                 E::Providers(draft.clone(), role),
             ));
         }
+        let manual_error = matches!(draft.source, DraftSource::Manual)
+            .then(|| orchestra_panel_sets::read_manual_roles(&self.config.codex_home).err())
+            .flatten();
         let paused = self.is_orchestra_paused() && !draft.roles.is_empty();
-        let save_description = if paused {
-            "Orkestra'yı yeniden etkinleştir ve seçimleri kaydet"
-        } else {
-            "Seçimleri kaydet; sonraki tüm işlerde kullanılır"
-        };
+        let save_description = orchestra_panel_sets::save_description(&draft.source, paused);
+        let mut save_item = event_row("Kaydet", Some(save_description), E::Save(draft.clone()));
+        if let Some(err) = &manual_error {
+            save_item.disabled_reason =
+                Some(format!("Manuel profil bozuk; üzerine yazılmadı: {err}"));
+        }
+        items.push(save_item);
         items.push(event_row(
-            "Kaydet",
-            Some(save_description.into()),
-            E::Save(draft.clone()),
+            "Kayıtlı model setleri",
+            Some(orchestra_panel_sets::sets_row_description(&draft.source)),
+            E::Sets(draft.clone()),
         ));
-        let subtitle = notice.unwrap_or_else(|| match (&draft.request, paused) {
-            (Some(request), true) => format!("Orkestra duraklatıldı (/model) · İstek: {request}"),
-            (Some(request), false) => format!("İstek: {request}"),
-            (None, true) => {
-                "Orkestra duraklatıldı (/model). Etkinleştirmek için Kaydet seç.".to_string()
+        let subtitle = notice.unwrap_or_else(|| {
+            if let Some(err) = manual_error {
+                format!("Manuel atamalar okunamadı; Kaydet engellendi: {err}")
+            } else {
+                orchestra_panel_sets::role_picker_subtitle(
+                    &draft.source,
+                    draft.request.as_deref(),
+                    paused,
+                )
             }
-            (None, false) => ORCHESTRA_PANEL_SUBTITLE.to_string(),
         });
         let back = E::Cancel {
             request: draft.request,
@@ -436,18 +493,11 @@ impl ChatWidget {
 
     /// Open the Orkestra panel, carrying any inline `/orchestra <istek>` text into the screen.
     pub(crate) fn open_orchestra_panel(&mut self, request: Option<String>) {
-        let result = self.read_orchestra_roles();
-        let notice = result
-            .as_ref()
-            .err()
-            .map(|e| format!("Atamalar okunamadı: {e}"));
-        self.role_picker(
-            RoleDraft {
-                request: normalized_request(request),
-                roles: result.unwrap_or_default(),
-            },
-            notice,
+        let (draft, notice) = orchestra_panel_sets::load_effective_draft(
+            &self.config.codex_home,
+            normalized_request(request),
         );
+        self.role_picker(draft, notice);
         self.request_redraw();
     }
 
@@ -477,7 +527,7 @@ impl ChatWidget {
                 }
                 self.bottom_pane.show_selection_view(picker(
                     role.label().to_string(),
-                    "Sağlayıcı seç.".into(),
+                    orchestra_panel_guides::provider_picker_subtitle(role),
                     items,
                     E::Roles(draft),
                 ));
@@ -561,27 +611,91 @@ impl ChatWidget {
                     E::Models(draft, role, provider, models),
                 ));
             }
-            OrchestraPanelEvent::Save(draft) => {
-                let was_paused = self.is_orchestra_paused();
-                if let Err(e) = self
-                    .save_orchestra_roles(&draft.roles)
-                    .and_then(|()| self.set_orchestra_paused(false))
-                {
-                    self.role_picker(draft, Some(format!("Kaydedilemedi: {e}")));
+            OrchestraPanelEvent::Sets(draft) => {
+                let store = orchestra_panel_sets::load_benchmark_store_from_env();
+                self.bottom_pane
+                    .show_selection_view(orchestra_panel_sets::sets_picker(draft, store));
+            }
+            OrchestraPanelEvent::SelectSet {
+                mut draft,
+                kind,
+                run_id,
+                created_at,
+                roles,
+            } => {
+                if roles.is_empty() {
+                    self.bottom_pane
+                        .show_selection_view(orchestra_panel_sets::sets_picker(
+                            draft,
+                            Err("Seçilen sette rol ataması yok.".into()),
+                        ));
+                } else if let Err(err) = orchestra_panel_sets::validate_assignments(&roles) {
+                    self.bottom_pane
+                        .show_selection_view(orchestra_panel_sets::sets_picker(draft, Err(err)));
                 } else {
-                    let message = if draft.roles.is_empty() {
-                        "Orkestra rol atamaları kapalı."
-                    } else if was_paused {
-                        "Orkestra yeniden etkinleştirildi."
-                    } else {
-                        "Orkestra rol modelleri kaydedildi."
+                    let (merged, notice) = match orchestra_panel_sets::read_manual_roles(
+                        &self.config.codex_home,
+                    ) {
+                        Ok(manual) => (
+                            orchestra_panel_sets::merge_with_manual(&manual, &roles),
+                            None,
+                        ),
+                        Err(err) => (
+                            roles,
+                            Some(format!(
+                                "Manuel profil okunamadığı için yalnız set rolleri yüklendi: {err}"
+                            )),
+                        ),
                     };
-                    self.add_info_message(message.into(), None);
+                    draft.roles = merged;
+                    draft.source = DraftSource::Set {
+                        kind,
+                        run_id,
+                        created_at,
+                    };
+                    self.role_picker(draft, notice);
+                }
+            }
+            OrchestraPanelEvent::SelectManual(mut draft) => {
+                match orchestra_panel_sets::read_manual_roles(&self.config.codex_home) {
+                    Ok(roles) => {
+                        draft.roles = roles;
+                        draft.source = DraftSource::Manual;
+                        self.role_picker(draft, None);
+                    }
+                    Err(err) => {
+                        self.role_picker(
+                            draft,
+                            Some(format!(
+                                "Manuel atamalar okunamadı; mevcut görünüm korundu: {err}"
+                            )),
+                        );
+                    }
+                }
+            }
+            OrchestraPanelEvent::Save(draft) => match self.save_and_unpause_orchestra(&draft) {
+                Err(e) => {
+                    self.role_picker(draft, Some(format!("Kaydedilemedi: {e}")));
+                }
+                Ok(was_paused) => {
+                    let message = if draft.roles.is_empty() {
+                        "Orkestra rol atamaları kapalı.".to_string()
+                    } else if was_paused {
+                        "Orkestra yeniden etkinleştirildi.".to_string()
+                    } else {
+                        match &draft.source {
+                            DraftSource::Manual => "Orkestra rol modelleri kaydedildi.".to_string(),
+                            DraftSource::Set { kind, .. } => {
+                                format!("Orkestra {} seti kaydedildi.", kind.label())
+                            }
+                        }
+                    };
+                    self.add_info_message(message, None);
                     self.handle_orchestra_panel_event(OrchestraPanelEvent::Cancel {
                         request: draft.request,
                     });
                 }
-            }
+            },
             OrchestraPanelEvent::Cancel { request } => {
                 if let Some(request) = normalized_request(request)
                     && self.bottom_pane.composer_text().is_empty()

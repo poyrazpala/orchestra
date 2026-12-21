@@ -195,7 +195,10 @@ PATCHES = {
 NATIVE = ROOT / "native"
 NEW_FILES = {
     "codex-rs/tui/src/chatwidget/orchestra_panel.rs": NATIVE / "orchestra_panel.rs",
+    "codex-rs/tui/src/chatwidget/orchestra_panel_guides.rs": NATIVE / "orchestra_panel_guides.rs",
+    "codex-rs/tui/src/chatwidget/orchestra_panel_sets.rs": NATIVE / "orchestra_panel_sets.rs",
     "codex-rs/tui/src/chatwidget/tests/orchestra_panel_tests.rs": NATIVE / "orchestra_panel_tests.rs",
+    "codex-rs/tui/src/chatwidget/tests/orchestra_panel_sets_tests.rs": NATIVE / "orchestra_panel_sets_tests.rs",
 }
 
 
@@ -272,6 +275,18 @@ def apply_fast_build_defaults(cargo_env):
         cargo_env.setdefault("CARGO_BUILD_JOBS", low_mem_jobs)
 
 
+def cleanup_build_artifacts(build_dir):
+    if os.environ.get("ORKESTRA_KEEP_BUILD_CACHE") == "1":
+        return
+    for entry in build_dir.iterdir():
+        if entry.is_dir() and not entry.is_symlink() and (
+            entry.name == "target"
+            or entry.name == "source"
+            or entry.name.startswith(("source-", "clone-", "install-"))
+        ):
+            shutil.rmtree(entry, ignore_errors=True)
+
+
 def build(tag=None):
     cargo = rust_cargo()
     git = shutil.which("git")
@@ -324,6 +339,7 @@ def build(tag=None):
             if tag != TAG and binary_version(binary) != tag.removeprefix("rust-v"):
                 raise RuntimeError(f"Derlenen Codex, beklenen {tag} sürümünü bildirmedi.")
             binary.replace(BINARY)
+        cleanup_build_artifacts(BUILD)
     print(f"Kuruldu. {BINARY}", flush=True)
     print("Başlatmak için ./codex-orchestra")
 

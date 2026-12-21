@@ -27,7 +27,7 @@ Clone the repository and run the commands below from the repository root (Python
 
 ## Native `/orchestra` Command in Codex
 
-Build the patched local Codex CLI to get a native `/orchestra` TUI panel. On macOS this requires Git, npm, `rustup`, Xcode Command Line Tools, and internet access. The updater checks the official Codex CLI `latest` release, builds it with the Orchestra patch, and installs the verified binary under `.orkestra/native/codex`.
+Build the patched local Codex CLI to get a native `/orchestra` TUI panel. On macOS this requires Git, npm, `rustup`, Xcode Command Line Tools, and internet access. The updater checks the official Codex CLI `latest` release, builds it with the Orchestra patch, and installs the verified binary under `.orkestra/native/codex`. Temporary upstream `source*` checkouts and Cargo `target/` build directories are removed automatically after the verified binary is installed (set `ORKESTRA_KEEP_BUILD_CACHE=1` to keep them during local development).
 
 ```sh
 ./codex-orchestra --update
@@ -36,7 +36,7 @@ Build the patched local Codex CLI to get a native `/orchestra` TUI panel. On mac
 
 Interactive launches check for updates in the background once every 24 hours or sooner if the official CLI on `PATH` was updated. Run `./codex-orchestra --update` to check immediately or retry a failed build. The next launch uses the updated binary after the build succeeds. Build errors are recorded in `.orkestra/native/update.log` for background checks. If a release changes the TUI source layout, follow `AGENTS.md` to update the patch while the existing binary stays available.
 
-Type `/orchestra` and press Enter inside Codex to open the role-model panel. From top to bottom, the eight roles are **Chef**, **Reasoning**, **Execution**, **Debugging**, **Testing**, **Research**, **Image Generation**, and **Computer Use**. Navigate with arrow keys, press Enter to select, and Esc to close. Rust panel sources live in `native/`. `./codex-orchestra` opens the Orchestra directory by default. Pass `-C DIR` to open another project.
+Type `/orchestra` and press Enter inside Codex to open the role-model panel. From top to bottom, the eight roles are **Chief** (saved under the `chef` JSON key), **Reasoning**, **Execution**, **Debugging**, **Testing**, **Research**, **Image Generation**, and **Computer Use**, followed by **Kaydet** and **Kayıtlı model setleri**. The provider picker shows static role-aware model suggestions, and **Kayıtlı model setleri** lets you preview and activate saved benchmark sets or switch back to **Manuel**. Navigate with arrow keys, press Enter to select, and Esc to close. Rust panel sources live in `native/`. `./codex-orchestra` opens the Orchestra directory by default. Pass `-C DIR` to open another project.
 
 ### Persistent Role Models & Provider Scope
 
@@ -50,7 +50,7 @@ Choose a role, then pick a provider, model, and effort level. Model catalogs are
 
 Selecting **Kaydet** (Save) persists your role assignments to Codex user settings and applies them to future sessions. To clear a role, open it, choose **Atamayı kaldır**, and save. Any explicit model specified in a prompt overrides the saved role assignment.
 
-**Chef** and **Computer Use** are optional roles supported on both **Codex** and **Antigravity** (including Gemini models).
+**Chief** (`chef`) and **Computer Use** are optional roles supported on both **Codex** and **Antigravity** (including Gemini models).
 
 Antigravity supports all eight roles. Execution tasks can use it for workspace edits when the plan explicitly sets `"write": true`. Those tasks run in Antigravity `auto` mode with the terminal sandbox enabled: workspace edits are allowed and safe commands run in the sandbox; operations outside that policy can still require approval. Tasks without `write: true` remain read-only, use plan mode, and receive only the files listed in `files`, staged in a temporary directory. A write task cannot also use `files`.
 
@@ -63,6 +63,19 @@ On both Codex and Antigravity (`agy`), switching to a single model with `/model`
 
 - **In Codex:** `/model` pauses Orchestra without erasing your saved roles. Open `/orchestra` and save again to resume.
 - **In Antigravity (`agy`):** `agy` uses an independent profile (`~/.orkestra/agy-orchestra.json`) that is off by default. Switching models via `/model` pauses it until you invoke `/orchestra` again.
+
+### Role Benchmarks & Saved Model Sets
+
+Use `./orchestra-benchmark` to compare up to 3 candidate models per role (`chef`, `reasoning`, `execution`, `debugging`, and `testing`) across 3 synthetic read-only fixtures (requiring at least 2/3 correct answers to qualify) and save derived **Kalite**, **Token**, and **Ekonomik** sets to `$ORKESTRA_HOME/benchmark-results.json` (default `~/.orkestra/benchmark-results.json`):
+
+```sh
+./orchestra-benchmark run [--rates rates.json] candidates.json
+./orchestra-benchmark show [--json]
+./orchestra-benchmark check-catalog
+```
+
+- `show` reads the saved benchmark record offline; `check-catalog` compares current provider catalogs against the saved fingerprint without invoking models or modifying saved sets.
+- Inside Codex, `/orchestra` → **Kayıtlı model setleri** lets you preview **Kalite**, **Token**, or **Ekonomik** merged over any unmeasured roles from your manual profile (`$CODEX_HOME/orchestra-role-models.json`). Selecting **Kaydet** writes the active snapshot to `$CODEX_HOME/orchestra-active-set.json` without overwriting the manual profile; choosing **Manuel** and saving removes the active overlay and restores your manual assignments.
 
 ## Bidirectional Orchestra from Antigravity (`agy`)
 
