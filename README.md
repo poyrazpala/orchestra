@@ -45,7 +45,7 @@ Choose a role, then pick a provider, model, and effort level. Model catalogs are
 | Provider | CLI | Supported Roles | Notes |
 | --- | --- | --- | --- |
 | **Codex CLI** (`codex`) | `codex exec` | All roles | Supports read-only and workspace-write tasks plus effort selection |
-| **Antigravity CLI** (`agy`) | `agy -p` | All roles, including `execution` | Read-only tasks use isolated plan mode. Explicit write tasks use auto mode inside the workspace sandbox. |
+| **Antigravity CLI** (`agy`) | `agy -p` | All roles | Read-only tasks use isolated plan mode. Explicit write tasks use auto mode inside the workspace sandbox. |
 | **OpenCode CLI** (`opencode`) | `opencode run` | `execution` only | Lists models from `opencode models` with no effort prompt; supports file editing (`--auto`) |
 
 Selecting **Kaydet** (Save) persists your role assignments to Codex user settings and applies them to future sessions. To clear a role, open it, choose **Atamayı kaldır**, and save. Any explicit model specified in a prompt overrides the saved role assignment.
