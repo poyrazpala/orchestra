@@ -338,22 +338,24 @@ def _copy_selected_files(files: list[str], workspace: Path, directory: Path) -> 
 
 
 def _run_antigravity(task: dict, workspace: Path, prompt: str) -> str:
-    if task.get("write", False):
-        raise RuntimeError("Antigravity görevleri inceleme modunda çalışır.")
+    write = task.get("write", False)
+    if write and task.get("files"):
+        raise RuntimeError("Antigravity yazma görevlerinde files kullanılamaz; görev çalışma alanında çalışır.")
     with tempfile.TemporaryDirectory(prefix="orchestra-agy-") as temporary:
-        directory = Path(temporary)
-        _copy_selected_files(task.get("files", []), workspace, directory)
+        directory = workspace if write else Path(temporary)
+        if not write:
+            _copy_selected_files(task.get("files", []), workspace, directory)
         executable = _executable("antigravity")
         model = task["model"]
         effort = task.get("effort")
         try:
-            entries = _antigravity_model_entries(_antigravity_models(executable, directory))
+            entries = _antigravity_model_entries(_antigravity_models(executable, Path(temporary)))
         except RuntimeError:
             entries = []
         if entries:
             model, effort = _resolve_antigravity_model(model, effort, entries)
         args = [
-            executable, "--model", model, "--mode", "plan", "--sandbox",
+            executable, "--model", model, "--mode", "auto" if write else "plan", "--sandbox",
             "--output-format", "json", "--print-timeout", "14m",
         ]
         if effort:

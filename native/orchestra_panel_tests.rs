@@ -383,7 +383,7 @@ async fn opencode_is_enabled_only_for_execution_and_assigns_without_effort_step(
         "{reasoning_popup}"
     );
 
-    // Execution role enables OpenCode CLI and disables Antigravity CLI.
+    // Execution role enables both OpenCode CLI and Antigravity CLI.
     chat.open_orchestra_panel(None);
     let E::Providers(draft, role) = press(&mut chat, '3') else {
         panic!("expected execution role")
@@ -391,10 +391,8 @@ async fn opencode_is_enabled_only_for_execution_and_assigns_without_effort_step(
     chat.handle_orchestra_panel_event(E::Providers(draft.clone(), role));
     let exec_popup = render_bottom_popup(&chat, 100);
     assert!(exec_popup.contains("OpenCode CLI"), "{exec_popup}");
-    assert!(
-        exec_popup.contains("Codex CLI veya OpenCode CLI"),
-        "{exec_popup}"
-    );
+    assert!(exec_popup.contains("Antigravity CLI"), "{exec_popup}");
+    assert!(!exec_popup.contains("Codex CLI veya OpenCode CLI"), "{exec_popup}");
 
     // Selecting an OpenCode model skips effort selection and returns directly to the role list.
     let models: Vec<CatalogModel> =
@@ -474,7 +472,7 @@ async fn chef_and_computer_use_route_work_without_starting_a_plan() {
 }
 
 #[tokio::test]
-async fn chef_and_computer_use_allow_antigravity_in_provider_picker() {
+async fn every_role_allows_antigravity_in_provider_picker() {
     use crate::chatwidget::orchestra_panel::{OrchestraPanelEvent as E, Provider, Role};
     let (mut chat, mut events, _operations) = chat_with_thread().await;
     let mut press = |chat: &mut ChatWidget, key| {
@@ -482,15 +480,20 @@ async fn chef_and_computer_use_allow_antigravity_in_provider_picker() {
         orchestra_events(&mut events).pop().expect("picker event")
     };
 
-    for (key, expected_role) in [('1', Role::Chef), ('8', Role::ComputerUse)] {
+    for (key, expected_role) in [
+        ('1', Role::Chef), ('2', Role::Reasoning), ('3', Role::Execution),
+        ('4', Role::Debugging), ('5', Role::Testing), ('6', Role::Research),
+        ('7', Role::ImageGeneration), ('8', Role::ComputerUse),
+    ] {
         chat.open_orchestra_panel(None);
         let providers_event = press(&mut chat, key);
         chat.handle_orchestra_panel_event(providers_event);
         let popup = render_bottom_popup(&chat, 100);
         assert!(popup.contains("Antigravity CLI"), "{popup}");
         assert!(!popup.contains("Bu rol Codex CLI gerektirir."), "{popup}");
-        assert!(
+        assert_eq!(
             popup.contains("OpenCode CLI yalnızca Execution rolü için kullanılır."),
+            expected_role != Role::Execution,
             "{popup}"
         );
 

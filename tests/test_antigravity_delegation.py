@@ -125,6 +125,17 @@ class AntigravityDelegation(unittest.TestCase):
         ])
         self.assertEqual(log["files"], {"note.txt": "note"})
 
+        result = self.invoke("run", "--model", "gemini-test", "--effort", "medium", "--write", "--",
+                             "Edit authorized workspace files")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = self.logged()
+        self.assertEqual(log["args"], [
+            "--mode", "auto", "--sandbox", "--output-format", "json",
+            "--print-timeout=2m", "--print=Edit authorized workspace files",
+            "--model=gemini-test", "--effort=medium",
+        ])
+        self.assertEqual(Path(log["cwd"]).resolve(), self.workspace.resolve())
+
     def test_rejects_unsafe_paths_without_invoking_agy(self):
         outside_dir = tempfile.TemporaryDirectory()
         self.addCleanup(outside_dir.cleanup)

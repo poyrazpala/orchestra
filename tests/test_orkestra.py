@@ -52,13 +52,19 @@ elif pathlib.Path(sys.argv[0]).name == "opencode":
     print(json.dumps({"type": "step_start", "part": {"type": "step-start"}}))
     print(json.dumps({"type": "text", "part": {"type": "text", "text": f"{model} ({mode}) cevap"}}))
 else:
-    assert "--sandbox" in args and args[args.index("--mode") + 1] == "plan"
+    assert "--sandbox" in args
+    mode = args[args.index("--mode") + 1]
     prompt = args[args.index("-p") + 1]
     if "Chef olarak tüm ajanları denetleyen" in prompt:
+        assert mode == "plan"
         print(json.dumps({"status": "SUCCESS", "response": os.environ["TEST_REVIEW"]}))
     elif "UI_OK" in prompt:
         print(json.dumps({"status": "SUCCESS", "response": os.environ.get("TEST_AGY_UI_RESPONSE", "UI tool unavailable")}))
+    elif mode == "auto":
+        pathlib.Path("agy-write-result").write_text("workspace edit authorized")
+        print(json.dumps({"status": "SUCCESS", "response": model + " wrote files"}))
     else:
+        assert mode == "plan"
         assert not pathlib.Path("private.txt").exists()
         assert pathlib.Path("allowed.txt").read_text() == "authorized"
         assert "astra-test cevap" in prompt
@@ -287,13 +293,27 @@ class TerminalFlow(unittest.TestCase):
             ("codex", "gpt-6.2-astra"), ("codex", "gpt-6.2-astra"),
         ])
 
-    def test_role_mode_rejects_missing_role_and_antigravity_writes(self):
+    def test_role_mode_allows_explicit_antigravity_execution_writes(self):
         selection = {"execution": {"provider": "antigravity", "model": "gemini-test"}}
-        for fields, message in (({}, "rol"), ({"role": "execution", "write": True}, "Antigravity")):
-            result = self.role_plan(selection, [{"id": "fix", "prompt": "Düzelt", **fields}])
-            self.assertEqual(result.returncode, 2, result.stderr)
-            self.assertIn(message, result.stderr)
-            self.assertFalse(self.plan.exists())
+        missing = self.role_plan(selection, [{"id": "fix", "prompt": "Düzelt"}])
+        self.assertEqual(missing.returncode, 2, missing.stderr)
+        self.assertIn("rol", missing.stderr)
+        self.assertFalse(self.plan.exists())
+
+        result = self.role_plan(selection, [{"id": "fix", "role": "execution", "prompt": "Düzelt",
+                                             "write": True}])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        task, = json.loads(self.plan.read_text())["tasks"]
+        self.assertEqual((task["provider"], task["write"]), ("antigravity", True))
+        run = self.invoke("run", str(self.plan))
+        self.assertEqual(run.returncode, 0, run.stderr + run.stdout)
+        self.assertEqual((self.workspace / "agy-write-result").read_text(), "workspace edit authorized")
+
+        self.plan.unlink()
+        rejected = self.role_plan(selection, [{"id": "fix", "role": "execution", "prompt": "Düzelt",
+                                               "write": True, "files": ["allowed.txt"]}])
+        self.assertEqual(rejected.returncode, 2, rejected.stderr)
+        self.assertIn("files", rejected.stderr)
 
     def test_json_models_and_legacy_catalog(self):
         result = self.invoke("models", "antigravity", "--json")
@@ -550,7 +570,8 @@ class TerminalFlow(unittest.TestCase):
 
     def test_antigravity_roles_set_allows_antigravity_chef_and_computer_use(self):
         self.env["ORKESTRA_HOME"] = str(self.workspace / "orkestra-home")
-        for role in ("chef", "computer_use"):
+        for role in ("chef", "execution", "reasoning", "debugging", "testing", "research",
+                     "image_generation", "computer_use"):
             with self.subTest(role=role):
                 ok = self.invoke("roles", "--json", "set", role, "antigravity", "gemini-test")
                 self.assertEqual(ok.returncode, 0, ok.stderr)
@@ -558,9 +579,12 @@ class TerminalFlow(unittest.TestCase):
                     json.loads(ok.stdout)["roles"][role],
                     {"provider": "antigravity", "model": "gemini-test"},
                 )
-                bad = self.invoke("roles", "set", role, "opencode", "opencode/big-pickle")
-                self.assertEqual(bad.returncode, 2, bad.stderr)
-                self.assertIn("OpenCode", bad.stderr)
+                opencode = self.invoke("roles", "set", role, "opencode", "opencode/big-pickle")
+                if role == "execution":
+                    self.assertEqual(opencode.returncode, 0, opencode.stderr)
+                else:
+                    self.assertEqual(opencode.returncode, 2, opencode.stderr)
+                    self.assertIn("OpenCode", opencode.stderr)
 
     def test_roles_show_prints_all_eight_roles_table_and_accepts_trailing_flags(self):
         custom_file = self.workspace / "custom-agy-profile.json"

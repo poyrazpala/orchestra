@@ -30,9 +30,9 @@ Use `computer_use` only when the selected provider session (Codex or Antigravity
 
 Codex and Antigravity keep **independent** Orchestra profiles so normal sessions on either CLI are never coupled to the other:
 
-- **When running in Codex:** Use the saved Codex role assignments supplied by the terminal (`/orchestra` panel). Keep `codex` roles on Codex; delegate `antigravity` roles through `antigravity-delegation` (`agy -p`); delegate `opencode` (`execution`) through `opencode-delegation` (`opencode run`). If the terminal indicates low Codex quota, prefer Antigravity only for compatible unassigned review tasks.
+- **When running in Codex:** Use the saved Codex role assignments supplied by the terminal (`/orchestra` panel). Keep `codex` roles on Codex; delegate `antigravity` roles through `antigravity-delegation` (`agy -p`), including execution edits when the task explicitly grants workspace write access; delegate `opencode` (`execution`) through `opencode-delegation` (`opencode run`). If the terminal indicates low Codex quota, prefer Antigravity only for compatible unassigned review tasks.
 - **When running in Antigravity (`agy`):** Orchestra is **off by default** and independent from Codex's profile. Manage Antigravity's own profile via the checkout's `orkestra roles` CLI (`show`, `set`, `unset`, `pause`, `resume`, `clear`) resolved from this skill's real path:
-  - Keep `antigravity` roles on Antigravity (direct execution, `invoke_subagent`, or `image-generator` for `image_generation`).
+  - Keep `antigravity` roles on Antigravity (direct execution, `invoke_subagent`, or `image-generator` for `image_generation`). For edits, preserve explicit `write` authorization and workspace/sandbox limits.
   - Delegate `codex` roles through `codex-delegation` (`codex exec`, using `--sandbox read-only` for analysis/review and `--sandbox workspace-write` only when edits or write-capable tests are part of the task).
   - Delegate `opencode` (`execution`) through `opencode-delegation` (`opencode run --auto --format json --archived`). OpenCode is restricted to `execution` and does not accept `--effort`.
 

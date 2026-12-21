@@ -320,7 +320,10 @@ impl ChatWidget {
             text: format!(
                 "Orkestra rol atamaları (yalnızca yönlendirme): {roles}\n\
                  Alt görevleri devrederken ilgili sağlayıcı, model ve eforu kullan. Bu seçimler \
-                 kendi başına Orkestra planı veya iş akışı başlatmaz. Research için kaynak erişimi, \
+                 kendi başına Orkestra planı veya iş akışı başlatmaz. Antigravity execution \
+                 görevleri yalnızca görevde write=true veya doğrudan devretmede --write ile açıkça \
+                 yetki verildiyse workspace içinde değişiklik yapabilir; diğer Antigravity işleri \
+                 read-only çalışır. Research için kaynak erişimi, \
                  Image Generation için görsel üretme aracı gerekir. Computer Use için gerçek arayüz aracı gerekir. Aynı ekranı sırayla kullan, sonucu ekrandan doğrula. Araç yoksa engeli bildir.{chef}{quota_guidance}"
             ),
             text_elements: Vec::new(),
@@ -461,11 +464,7 @@ impl ChatWidget {
                         None,
                         E::Load(draft.clone(), role, provider),
                     );
-                    if role == Role::Execution && provider == Provider::Antigravity {
-                        item.disabled_reason = Some(
-                            "Dosya yazan görevler Codex CLI veya OpenCode CLI gerektirir.".into(),
-                        );
-                    } else if role != Role::Execution && provider == Provider::OpenCode {
+                    if role != Role::Execution && provider == Provider::OpenCode {
                         item.disabled_reason =
                             Some("OpenCode CLI yalnızca Execution rolü için kullanılır.".into());
                     }

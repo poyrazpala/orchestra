@@ -45,12 +45,14 @@ Choose a role, then pick a provider, model, and effort level. Model catalogs are
 | Provider | CLI | Supported Roles | Notes |
 | --- | --- | --- | --- |
 | **Codex CLI** (`codex`) | `codex exec` | All roles | Supports read-only and workspace-write tasks plus effort selection |
-| **Antigravity CLI** (`agy`) | `agy -p` | `chef`, `reasoning`, `debugging`, `testing`, `research`, `image_generation`, `computer_use` | Plan/read-only mode |
+| **Antigravity CLI** (`agy`) | `agy -p` | All roles, including `execution` | Read-only tasks use isolated plan mode. Explicit write tasks use auto mode inside the workspace sandbox. |
 | **OpenCode CLI** (`opencode`) | `opencode run` | `execution` only | Lists models from `opencode models` with no effort prompt; supports file editing (`--auto`) |
 
 Selecting **Kaydet** (Save) persists your role assignments to Codex user settings and applies them to future sessions. To clear a role, open it, choose **Atamayı kaldır**, and save. Any explicit model specified in a prompt overrides the saved role assignment.
 
 **Chef** and **Computer Use** are optional roles supported on both **Codex** and **Antigravity** (including Gemini models).
+
+Antigravity supports all eight roles. Execution tasks can use it for workspace edits when the plan explicitly sets `"write": true`. Those tasks run in Antigravity `auto` mode with the terminal sandbox enabled: workspace edits are allowed and safe commands run in the sandbox; operations outside that policy can still require approval. Tasks without `write: true` remain read-only, use plan mode, and receive only the files listed in `files`, staged in a temporary directory. A write task cannot also use `files`.
 
 - In a conversation, an assigned Chef supervises all agents as the senior engineer. Chef assigns tasks, defines dependencies and acceptance criteria, reviews every result and its evidence before dependent work or delivery, and sends results back for correction when needed. User instructions and permissions take precedence over Chef decisions.
 - Computer Use requires access to an interactive UI tool. Work on the same screen runs sequentially, and the agent verifies the result in the interface.
@@ -93,11 +95,11 @@ Manage Antigravity's independent role profile from the terminal with `orkestra r
 All four bundled skills live under `.agents/skills/`:
 
 - `orchestra` (`.agents/skills/orchestra/SKILL.md`) applies provider, model, and effort assignments across roles.
-- `antigravity-delegation` (`.agents/skills/antigravity-delegation/SKILL.md`) delegates scoped analysis to Antigravity through its isolated runner, `.agents/skills/antigravity-delegation/scripts/delegate.sh`.
+- `antigravity-delegation` (`.agents/skills/antigravity-delegation/SKILL.md`) delegates scoped Antigravity tasks through `.agents/skills/antigravity-delegation/scripts/delegate.sh`; `--write` enables explicitly authorized workspace edits, while the default remains isolated and read-only.
 - `codex-delegation` (`.agents/skills/codex-delegation/SKILL.md`) delegates scoped work to Codex from Antigravity.
 - `opencode-delegation` (`.agents/skills/opencode-delegation/SKILL.md`) delegates implementation work to OpenCode.
 
-In Codex, select `orchestra` from `/skills` or write `$orchestra ...` to apply task-specific overrides. Use `/orchestra` to save persistent role models. The delegation skills can also be invoked directly: `$antigravity-delegation ...` runs the standalone `scripts/delegate.sh` runner, which stages only the explicitly listed workspace-relative `--file` inputs in an isolated temporary working directory. Follow up on a task with `--conversation <conversation_id>` to resume the same Antigravity session.
+In Codex, select `orchestra` from `/skills` or write `$orchestra ...` to apply task-specific overrides. Use `/orchestra` to save persistent role models. The delegation skills can also be invoked directly: `$antigravity-delegation ...` runs the standalone `scripts/delegate.sh` runner. By default it stages only explicitly listed workspace-relative `--file` inputs in an isolated temporary working directory. For an explicitly authorized edit, pass `--write`; do not combine it with `--file`. Follow up on a task with `--conversation <conversation_id>` to resume the same Antigravity session.
 
 ## Using `/orchestra` in Any Project
 
@@ -130,13 +132,13 @@ Reload with `source ~/.zshrc`, then run `codex` or `codex-orchestra` inside any 
 - `provider`: `codex`, `antigravity`, or `opencode`.
 - `depends_on`: list of task IDs that must finish first. Dependency outputs are injected as context into downstream prompts, even across different providers.
 - `effort`: optional reasoning effort supported by the selected provider and model (not supported for `opencode`; optional for Antigravity models whose display name already pins an effort).
-- `write`: set `true` for tasks that edit workspace files (supported by `codex` and `opencode`; write tasks run exclusively without concurrent siblings).
-- `files`: Antigravity-only list of workspace-relative files copied into an isolated temporary directory for read-only review.
+- `write`: set `true` for tasks that edit workspace files (supported by all providers; write tasks run exclusively without concurrent siblings). Antigravity writes run in `auto` mode with `--sandbox` from the workspace. Its user and sandbox permission rules still apply.
+- `files`: Antigravity-only list of workspace-relative files copied into an isolated temporary directory for read-only review. Do not use it with `write: true`.
 - `role`: optional task role tag (`reasoning`, `execution`, `debugging`, `testing`, `research`, `image_generation`, `computer_use`). Tasks using `opencode` with a `role` must use `execution`. The supervisor is configured separately in the plan's top-level `chef` field.
 
 A `computer_use` task can use Codex or Antigravity: Codex requires a successful call to the `cua_repl` MCP `js` tool and a verified `UI_OK` result, while Antigravity requires a `UI_OK` result verified in an interactive UI tool.
 
-Independent read-only tasks run up to 2 at a time by default; override concurrency with `-j N`.
+Independent read-only tasks run up to 2 at a time by default; override concurrency with `-j N`. Tasks with `write: true` run exclusively.
 
 ## License
 

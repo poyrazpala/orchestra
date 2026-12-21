@@ -209,7 +209,8 @@ def validate(data, plan_path):
         files = task.get("files", [])
         require(string_list(files), f"{task_id} için files bir liste olmalı.")
         if task["provider"] == "antigravity":
-            require(not task.get("write"), f"{task_id} için Antigravity yalnızca plan modunda çalışır.")
+            require(not (task.get("write") and files),
+                    f"{task_id} için Antigravity yazma görevlerinde files kullanılamaz.")
         else:
             require(not files, f"{task_id} için files alanı Antigravity görevlerine ait.")
         if task["provider"] == "opencode" and "role" in task:
@@ -262,7 +263,9 @@ def draft_tasks(goal, workspace, model, role_models=None, antigravity_fallback=F
             "ve hata düzeltme, debugging hatanın nedenini teşhis etme, testing doğrulama, "
             "research dış kaynak araştırması, image_generation görsel üretimi, computer_use tarayıcı ve uygulama arayüzü kullanımı içindir. "
             "Yalnızca hedef için gereken aşamaları üret. Yerel testleri çalıştırmak için Codex gerekir. "
-            "Antigravity yalnızca plan modunda, kendisine verilen bilgilerle çalışır. "
+            "Antigravity read-only görevlerde plan modunda ve yalnızca açıkça verilen dosya kopyalarıyla çalışır. "
+            "Antigravity execution görevlerinde write true ise auto modunda, --sandbox içinde çalışma dizininde dosya düzenleyip güvenli komutlar çalıştırabilir; bu görevlerde files kullanma. "
+            "Yazma izni olmayan görevleri hiçbir sağlayıcıya yazdırma. "
             "OpenCode yalnızca execution rolü içindir ve çalışma dizinindeki dosyaları düzenleyebilir. "
             "Seçimleri dikkate al, görevin yazma gereksinimini koru. Rol seçimleri: "
             + json.dumps(role_models, ensure_ascii=False) + ". "
@@ -309,15 +312,15 @@ def draft_tasks(goal, workspace, model, role_models=None, antigravity_fallback=F
             "model": WRITING_MODEL if draft.get("kind") == "writing" else model,
             "write": draft.get("write", False),
         }
+        if "files" in draft:
+            task["files"] = draft["files"]
         if role_models is not None:
             role = draft.get("role")
             require(role in ROLES and role != "chef", f"{task['id']} için Codex geçerli bir görev rolü üretmedi.")
             task["role"] = role
             task.update(role_models.get(role, {}))
-            require(
-                task["provider"] != "antigravity" or not task["write"],
-                f"{task['id']} yazma gerektiriyor. {role} rolü için Codex seç. Antigravity yalnızca plan modunda çalışır.",
-            )
+            require(not (task["provider"] == "antigravity" and task["write"] and task.get("files")),
+                    f"{task['id']} Antigravity yazma görevlerinde files kullanamaz.")
         if antigravity_fallback:
             eligible = draft.get("fallback_eligible", False)
             require(type(eligible) is bool, f"{task['id']} için fallback_eligible true veya false olmalı.")
@@ -369,18 +372,20 @@ def configure(tasks):
         provider = input(f"Sağlayıcı (codex/antigravity/opencode) [{old_provider}] ").strip() or old_provider
         require(provider in PROVIDERS, f"Bilinmeyen sağlayıcı. {provider}")
         require(
-            provider != "antigravity" or not task.get("write"),
-            f"{task['id']} düzenleme görevi. Antigravity'ye geçirmek için önce planı inceleme görevine çevir.",
-        )
-        require(
             provider != "opencode" or task.get("role", "execution") == "execution",
             f"{task['id']} için OpenCode yalnızca execution rolünde kullanılabilir.",
         )
         default = task["model"] if provider == old_provider else ""
         model = input(f"Model kimliği{f' [{default}]' if default else ''} ").strip() or default
         require(model, f"{task['id']} için model kimliği gerekli.")
+        if provider == "antigravity" and task.get("write"):
+            confirmed = input(
+                f"{task['id']} için Antigravity çalışma alanında dosya düzenleyip sandbox içindeki güvenli komutları çalıştırabilir. Onaylıyor musun? (evet/hayır) "
+            ).strip().lower()
+            require(confirmed in ("evet", "e", "yes", "y"),
+                    f"{task['id']} için Antigravity yazma izni onaylanmadı.")
         if provider != old_provider:
-            for setting in ("effort", "write", "files"):
+            for setting in ("effort", "files"):
                 task.pop(setting, None)
         task.update(provider=provider, model=model)
 

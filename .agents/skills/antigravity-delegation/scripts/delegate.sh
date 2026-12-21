@@ -6,10 +6,10 @@ usage() {
   cat <<'USAGE'
 Usage:
   delegate.sh models
-  delegate.sh run [--model ID] [--conversation ID] [--timeout 2m] \
-    [--file WORKSPACE_RELATIVE_FILE]... --prompt PROMPT
+  delegate.sh run [--model ID] [--conversation ID] [--effort LEVEL] [--timeout 2m] \
+    ([--file WORKSPACE_RELATIVE_FILE]... | --write) --prompt PROMPT
 
-Run from the workspace whose explicitly selected files may be shared.
+Read-only runs stage selected files. --write runs in the current workspace and cannot be combined with --file.
 USAGE
 }
 
@@ -49,12 +49,14 @@ else
 
   model=
   conversation=
+  effort=
+  write=false
   timeout=2m
   prompt=
   files=()
   while [ "$#" -gt 0 ]; do
     case "$1" in
-      --model|--conversation|--timeout|--file|--prompt)
+      --model|--conversation|--effort|--timeout|--file|--prompt)
         option=$1
         [ "$#" -ge 2 ] || fail "missing value for $option"
         value=$2
@@ -62,10 +64,15 @@ else
         case "$option" in
           --model) model=$value ;;
           --conversation) conversation=$value ;;
+          --effort) effort=$value ;;
           --timeout) timeout=$value ;;
           --file) files+=("$value") ;;
           --prompt) prompt=$value ;;
         esac
+        ;;
+      --write)
+        write=true
+        shift
         ;;
       --)
         shift
@@ -83,6 +90,13 @@ else
     *) fail 'prompt must be nonblank' ;;
   esac
   [ -n "$timeout" ] || fail 'timeout must be nonblank'
+  if [ "$write" = true ] && [ "${#files[@]}" -gt 0 ]; then
+    fail '--write cannot be combined with --file; write tasks run in the workspace'
+  fi
+  case "$effort" in
+    ''|low|medium|high|xhigh|max) ;;
+    *) fail "unsupported effort: $effort" ;;
+  esac
   command -v jq >/dev/null 2>&1 || fail 'jq is required to validate Antigravity responses'
 fi
 
@@ -99,8 +113,12 @@ if [ "$command_mode" = models ]; then
   exit $?
 fi
 
-work_dir="$tmp_dir/work"
-mkdir -p "$work_dir" || fail 'cannot create isolated working directory'
+if [ "$write" = true ]; then
+  work_dir=$caller_dir
+else
+  work_dir="$tmp_dir/work"
+  mkdir -p "$work_dir" || fail 'cannot create isolated working directory'
+fi
 
 if [ "${#files[@]}" -gt 0 ]; then
   command -v realpath >/dev/null 2>&1 || fail 'realpath is required to resolve input files'
@@ -125,8 +143,13 @@ if [ "${#files[@]}" -gt 0 ]; then
   done
 fi
 
-set -- --mode plan --sandbox --output-format json "--print-timeout=$timeout" "--print=$prompt"
+if [ "$write" = true ]; then
+  set -- --mode auto --sandbox --output-format json "--print-timeout=$timeout" "--print=$prompt"
+else
+  set -- --mode plan --sandbox --output-format json "--print-timeout=$timeout" "--print=$prompt"
+fi
 [ -z "$model" ] || set -- "$@" "--model=$model"
+[ -z "$effort" ] || set -- "$@" "--effort=$effort"
 [ -z "$conversation" ] || set -- "$@" "--conversation=$conversation"
 
 cli_stdout="$tmp_dir/.agy.stdout"
