@@ -15,7 +15,7 @@ import time
 from typing import Any
 
 import providers
-from orchestra_benchmark import (
+from benchmark.orchestra_benchmark import (
     BenchmarkRun,
     BenchmarkStoreError,
     BenchmarkValidationError,
@@ -34,8 +34,8 @@ from orchestra_benchmark import (
     validate_candidate,
     validate_candidates_by_role,
 )
-from orchestra_benchmark_cases import BENCHMARK_ROLES, evaluate_case, get_cases_for_role
-from orchestra_benchmark_providers import (
+from benchmark.orchestra_benchmark_cases import BENCHMARK_ROLES, evaluate_case, get_cases_for_role
+from benchmark.orchestra_benchmark_providers import (
     DEFAULT_TIMEOUT_SECONDS,
     ProviderBenchmarkAdapter,
     validate_candidate_in_catalog,

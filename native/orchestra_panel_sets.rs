@@ -7,7 +7,7 @@ pub(crate) const ACTIVE_SET_FILE: &str = "orchestra-active-set.json";
 const ACTIVE_SET_VERSION: u8 = 1;
 const BENCHMARK_STORE_FILE: &str = "benchmark-results.json";
 const BENCHMARK_SCHEMA_VERSION: &str = "2.0";
-const CHECK_CATALOG_HINT: &str = "Katalog kontrolü: ./orchestra-benchmark check-catalog";
+const CHECK_CATALOG_HINT: &str = "Katalog kontrolü: ./benchmark/orchestra-benchmark check-catalog";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

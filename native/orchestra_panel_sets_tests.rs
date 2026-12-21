@@ -241,7 +241,7 @@ async fn corrupt_or_empty_benchmark_store_shows_error_and_keeps_manual_usable() 
     let popup = render_bottom_popup(&chat, 100);
     assert!(popup.contains("Setler okunamadı"), "{popup}");
     assert!(
-        popup.contains("./orchestra-benchmark check-catalog"),
+        popup.contains("./benchmark/orchestra-benchmark check-catalog"),
         "{popup}"
     );
     assert!(popup.contains("Manuel"), "{popup}");

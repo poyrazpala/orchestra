@@ -66,12 +66,12 @@ On both Codex and Antigravity (`agy`), switching to a single model with `/model`
 
 ### Role Benchmarks & Saved Model Sets
 
-Use `./orchestra-benchmark` to compare up to 3 candidate models per role (`chef`, `reasoning`, `execution`, `debugging`, and `testing`) across 3 synthetic read-only fixtures (requiring at least 2/3 correct answers to qualify) and save derived **Kalite**, **Token**, and **Ekonomik** sets to `$ORKESTRA_HOME/benchmark-results.json` (default `~/.orkestra/benchmark-results.json`):
+Use `./benchmark/orchestra-benchmark` (or `python3 -m benchmark`) to compare up to 3 candidate models per role (`chef`, `reasoning`, `execution`, `debugging`, and `testing`) across 3 synthetic read-only fixtures (requiring at least 2/3 correct answers to qualify) and save derived **Kalite**, **Token**, and **Ekonomik** sets to `$ORKESTRA_HOME/benchmark-results.json` (default `~/.orkestra/benchmark-results.json`):
 
 ```sh
-./orchestra-benchmark run [--rates rates.json] candidates.json
-./orchestra-benchmark show [--json]
-./orchestra-benchmark check-catalog
+./benchmark/orchestra-benchmark run [--rates rates.json] candidates.json
+./benchmark/orchestra-benchmark show [--json]
+./benchmark/orchestra-benchmark check-catalog
 ```
 
 - `show` reads the saved benchmark record offline; `check-catalog` compares current provider catalogs against the saved fingerprint without invoking models or modifying saved sets.

@@ -9,7 +9,7 @@ import subprocess
 import unittest
 from unittest.mock import patch
 
-from orchestra_benchmark import (
+from benchmark.orchestra_benchmark import (
     BenchmarkValidationError,
     CandidateSpec,
     RawTrialResponse,
@@ -18,8 +18,8 @@ from orchestra_benchmark import (
     normalize_trial_metric,
     optimize_profiles,
 )
-from orchestra_benchmark_cases import BenchmarkCase, list_case_ids
-import orchestra_benchmark_providers as bp
+from benchmark.orchestra_benchmark_cases import BenchmarkCase, list_case_ids
+import benchmark.orchestra_benchmark_providers as bp
 
 
 class _FakePipe:
@@ -718,8 +718,8 @@ class ProcessLifecycleTests(unittest.TestCase):
 
         with patch("os.name", "posix"), \
                 patch("os.killpg", side_effect=fake_killpg), \
-                patch("orchestra_benchmark_providers.time.monotonic", side_effect=clock), \
-                patch("orchestra_benchmark_providers.time.sleep", side_effect=sleeps.append):
+                patch("benchmark.orchestra_benchmark_providers.time.monotonic", side_effect=clock), \
+                patch("benchmark.orchestra_benchmark_providers.time.sleep", side_effect=sleeps.append):
             bp._terminate_and_reap(proc, 0.1)
 
         self.assertEqual(signals[0], (9003, signal.SIGTERM))
@@ -744,8 +744,8 @@ class ProcessLifecycleTests(unittest.TestCase):
 
         with patch("os.name", "posix"), \
                 patch("os.killpg", side_effect=fake_killpg_ok), \
-                patch("orchestra_benchmark_providers.time.monotonic", side_effect=clock_ok), \
-                patch("orchestra_benchmark_providers.time.sleep"):
+                patch("benchmark.orchestra_benchmark_providers.time.monotonic", side_effect=clock_ok), \
+                patch("benchmark.orchestra_benchmark_providers.time.sleep"):
             bp._terminate_and_reap(proc_ok, 0.1)
 
         self.assertEqual(signals_ok, [(9005, signal.SIGTERM), (9005, 0), (9005, 0)])
@@ -778,8 +778,8 @@ class ProcessLifecycleTests(unittest.TestCase):
 
         with patch("os.name", "posix"), \
                 patch("os.killpg", side_effect=fake_killpg), \
-                patch("orchestra_benchmark_providers.time.monotonic", side_effect=clock), \
-                patch("orchestra_benchmark_providers.time.sleep", side_effect=sleeps.append):
+                patch("benchmark.orchestra_benchmark_providers.time.monotonic", side_effect=clock), \
+                patch("benchmark.orchestra_benchmark_providers.time.sleep", side_effect=sleeps.append):
             bp._terminate_and_reap(proc, 0.1)
 
         self.assertEqual(proc.returncode, -15)

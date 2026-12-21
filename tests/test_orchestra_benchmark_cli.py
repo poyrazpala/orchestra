@@ -12,13 +12,13 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import orchestra_benchmark as bench
-import orchestra_benchmark_cases as cases
-import orchestra_benchmark_cli as cli
+import benchmark.orchestra_benchmark as bench
+import benchmark.orchestra_benchmark_cases as cases
+import benchmark.orchestra_benchmark_cli as cli
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-CLI_BIN = REPO_ROOT / "orchestra-benchmark"
+CLI_BIN = REPO_ROOT / "benchmark" / "orchestra-benchmark"
 
 
 def _expected_text(case: cases.BenchmarkCase) -> str:

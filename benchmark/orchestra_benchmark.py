@@ -15,7 +15,7 @@ from tempfile import NamedTemporaryFile
 from typing import Any, Mapping, Protocol, Sequence
 import uuid
 
-from orchestra_benchmark_cases import BENCHMARK_ROLES, BenchmarkCase, SUITE_VERSION
+from benchmark.orchestra_benchmark_cases import BENCHMARK_ROLES, BenchmarkCase, SUITE_VERSION
 
 
 SCHEMA_VERSION = "2.0"

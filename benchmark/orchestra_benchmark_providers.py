@@ -15,13 +15,13 @@ import time
 from typing import Any
 
 import providers
-from orchestra_benchmark import (
+from benchmark.orchestra_benchmark import (
     BenchmarkValidationError,
     CandidateSpec,
     RawTrialResponse,
     validate_candidate,
 )
-from orchestra_benchmark_cases import BenchmarkCase
+from benchmark.orchestra_benchmark_cases import BenchmarkCase
 
 
 DEFAULT_TIMEOUT_SECONDS = 60.0

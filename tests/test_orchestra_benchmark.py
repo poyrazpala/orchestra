@@ -8,8 +8,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import orchestra_benchmark as bench
-import orchestra_benchmark_cases as cases
+import benchmark.orchestra_benchmark as bench
+import benchmark.orchestra_benchmark_cases as cases
 
 
 def _make_trials(
@@ -379,8 +379,8 @@ class BenchmarkStoreTests(unittest.TestCase):
         run = self._sample_run()
         with tempfile.TemporaryDirectory() as tmp:
             store_path = Path(tmp) / bench.DEFAULT_STORE_FILENAME
-            with patch("orchestra_benchmark.os.fsync", wraps=bench.os.fsync) as fsync_spy, \
-                    patch("orchestra_benchmark.os.replace", wraps=bench.os.replace) as replace_spy:
+            with patch("benchmark.orchestra_benchmark.os.fsync", wraps=bench.os.fsync) as fsync_spy, \
+                    patch("benchmark.orchestra_benchmark.os.replace", wraps=bench.os.replace) as replace_spy:
                 saved_path = bench.save_benchmark_run(store_path, run)
             self.assertEqual(saved_path, store_path.resolve())
             self.assertGreaterEqual(fsync_spy.call_count, 1)
