@@ -9,7 +9,7 @@ Apply model assignments to tasks in the current conversation bidirectionally acr
 
 | Role | Work |
 | --- | --- |
-| `chef` | Optional supervisor for all agents (Codex or Antigravity) |
+| `chief` | Optional supervisor for all agents (Codex or Antigravity) |
 | `reasoning` | Analysis, ideation, and evaluating options |
 | `execution` | Implementation, editing, and other hands-on work |
 | `debugging` | Diagnosing bugs and failures |
@@ -18,9 +18,9 @@ Apply model assignments to tasks in the current conversation bidirectionally acr
 | `image_generation` | Creating or editing images with an image-generation tool |
 | `computer_use` | Optional role for work in an interactive interface (Codex or Antigravity) |
 
-## Chef Supervision
+## Chief Supervision
 
-When assigned, Chef acts as the senior engineer supervising all participating agents. Have Chef assign tasks, determine dependencies, and set acceptance criteria before agents begin. Give Chef each result and its evidence to review before dependent tasks start or the result is delivered. If Chef requests corrections, return the work to the responsible agent and have Chef review the revised result. User instructions and permissions take precedence over Chef decisions.
+When assigned, Chief acts as the senior engineer supervising all participating agents. Have Chief assign tasks, determine dependencies, and set acceptance criteria before agents begin. Give Chief each result and its evidence to review before dependent tasks start or the result is delivered. If Chief requests corrections, return the work to the responsible agent and have Chief review the revised result. User instructions and permissions take precedence over Chief decisions.
 
 ## Computer Use
 
@@ -34,14 +34,14 @@ Codex and Antigravity keep **independent** Orchestra profiles so normal sessions
 - **When running in Antigravity (`agy`):** Orchestra is **off by default** and independent from Codex's profile. Manage Antigravity's own profile via the checkout's `orkestra roles` CLI (`show`, `set`, `unset`, `pause`, `resume`, `clear`) resolved from this skill's real path:
   - Keep `antigravity` roles on Antigravity (direct execution, `invoke_subagent`, or `image-generator` for `image_generation`). For edits, preserve explicit `write` authorization and workspace/sandbox limits.
   - Delegate `codex` roles through `codex-delegation` (`codex exec`, using `--sandbox read-only` for analysis/review and `--sandbox workspace-write` only when edits or write-capable tests are part of the task).
-  - Delegate `opencode` (`execution`) through `opencode-delegation` (`opencode run --auto --format json --archived`). OpenCode is restricted to `execution` and does not accept `--effort`.
+  - Delegate `opencode` (`execution`) through `opencode-delegation` (`opencode run --standalone --auto --format json --archived`). OpenCode is restricted to `execution` and does not accept `--effort`.
 
 ## Auto-Disable on `/model` (Both Sides)
 
 If the user switches models with `/model` after setting up Orchestra, **Orchestra becomes disabled/paused until the user invokes `/orchestra` again**, so the user can run the entire task on that single selected model:
 
 - **In Codex:** Selecting a model via `/model` automatically pauses Codex's Orchestra until `/orchestra` is opened and saved again.
-- **In Antigravity (`agy`):** If a `<USER_SETTINGS_CHANGE>` notification reports a `Model Selection` change at any point after `/orchestra` was activated in the conversation, immediately stop applying Orchestra role assignments and cross-provider delegation (and run `orkestra roles pause --reason model` if a saved Antigravity profile is active). Handle all subsequent turns directly with the selected model until the user explicitly invokes `/orchestra` again.
+- **In Antigravity (`agy`):** The hook that `orkestra hook install` registers pauses the saved profile and adds an `[ORKESTRA_PAUSED]` system message to the chat. If a `<USER_SETTINGS_CHANGE>` notification reports a `Model Selection` change after `/orchestra` was activated in the conversation and no such message follows, run `orkestra roles pause --reason model` yourself. In both cases immediately stop applying Orchestra role assignments and cross-provider delegation, and handle all subsequent turns directly with the selected model until the user explicitly invokes `/orchestra` again.
 
 ## Rules & Interaction
 
@@ -55,7 +55,7 @@ When `/orchestra` opens in Antigravity (`agy`):
 
 Antigravity does not use Codex's native TUI panel, so `/orchestra` is managed directly in chat using a live Markdown table of Antigravity's independent profile (`~/.orkestra/agy-orchestra.json`), resolved through the checkout's `orkestra roles` CLI.
 
-- **Without a work request or new assignments (bare `/orchestra`):** Always run `orkestra roles show` (or `orkestra roles show --json`) and **immediately display the live 8-role Markdown table** (numbered 1–8: `chef`, `reasoning`, `execution`, `debugging`, `testing`, `research`, `image_generation`, `computer_use`, showing status, provider, model, effort, and `Atanmadı` for unassigned roles) directly in chat. Then concisely offer next actions in chat:
+- **Without a work request or new assignments (bare `/orchestra`):** Always run `orkestra roles show` (or `orkestra roles show --json`) and **immediately display the live 8-role Markdown table** (numbered 1–8: `chief`, `reasoning`, `execution`, `debugging`, `testing`, `research`, `image_generation`, `computer_use`, showing status, provider, model, effort, and `Atanmadı` for unassigned roles) directly in chat. Then concisely offer next actions in chat:
   - If saved roles exist and are paused, ask whether to resume (`orkestra roles resume`), update, or clear them.
   - Otherwise invite the user to assign, change, or clear any role directly in chat (or ask to list available models via `orkestra models codex`, `orkestra models antigravity`, or `orkestra models opencode`).
 - **With new role assignments or profile actions** (setting, unsetting, pausing, resuming, or clearing roles): apply them via `orkestra roles set/unset/pause/resume/clear ...`, display the updated 8-role Markdown table and status directly in chat, and stop unless a work request is also included.

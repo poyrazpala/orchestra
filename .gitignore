@@ -2,3 +2,7 @@
 __pycache__/
 *.py[cod]
 .DS_Store
+.coverage*
+# Local notes and plans.
+ORCHESTRA-HANDOFF.md
+orchestra-plan.json

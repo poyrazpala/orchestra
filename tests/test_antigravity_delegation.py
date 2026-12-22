@@ -1,3 +1,5 @@
+import tests  # Must stay first: isolates settings, tools and the network.
+
 import json
 import os
 from pathlib import Path
@@ -65,6 +67,8 @@ class AntigravityDelegation(unittest.TestCase):
         executable = self.workspace / "agy"
         executable.write_text(FAKE)
         executable.chmod(0o755)
+        rules = {"permissions": {"deny": ["command(*)", f"read_file({os.environ['HOME']})"]}}
+        self.read_only = "--settings=" + json.dumps(rules, separators=(",", ":"))
 
     def invoke(self, *args):
         return subprocess.run(
@@ -102,7 +106,7 @@ class AntigravityDelegation(unittest.TestCase):
         self.assertEqual(payload["usage"], {"input_tokens": 12})
         log = self.logged()
         self.assertEqual(log["args"], [
-            "--mode", "plan", "--sandbox", "--output-format", "json",
+            "--mode", "plan", "--sandbox", self.read_only, "--output-format", "json",
             "--print-timeout=45s", "--print=Review only these files.",
             "--model=gemini-test", "--conversation=conv-123",
         ])
@@ -120,7 +124,7 @@ class AntigravityDelegation(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         log = self.logged()
         self.assertEqual(log["args"], [
-            "--mode", "plan", "--sandbox", "--output-format", "json",
+            "--mode", "plan", "--sandbox", self.read_only, "--output-format", "json",
             "--print-timeout=2m", "--print=Summarize note.txt",
         ])
         self.assertEqual(log["files"], {"note.txt": "note"})
@@ -135,6 +139,21 @@ class AntigravityDelegation(unittest.TestCase):
             "--model=gemini-test", "--effort=medium",
         ])
         self.assertEqual(Path(log["cwd"]).resolve(), self.workspace.resolve())
+
+    def test_staged_files_are_never_inside_the_home_folder_which_is_denied(self):
+        home = self.workspace / 'home "x"'
+        (home / "tmp").mkdir(parents=True)
+        self.env.update(HOME=str(home), TMPDIR=str(home / "tmp"))
+        (self.workspace / "note.txt").write_text("note")
+        result = self.invoke("run", "--file", "note.txt", "--", "Summarize")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = self.logged()
+        self.assertEqual(log["files"], {"note.txt": "note"})
+        self.assertNotIn(home.resolve(), Path(log["cwd"]).resolve().parents)
+        settings, = (value for value in log["args"] if value.startswith("--settings="))
+        denied = json.loads(settings.partition("=")[2])["permissions"]["deny"]
+        self.assertIn(f"read_file({home})", denied)
+        self.assertFalse(Path(log["cwd"]).exists())
 
     def test_rejects_unsafe_paths_without_invoking_agy(self):
         outside_dir = tempfile.TemporaryDirectory()
@@ -177,6 +196,7 @@ class AntigravityDelegation(unittest.TestCase):
         result = self.invoke("run", "--", "Review")
         self.assertEqual(result.returncode, 1)
         self.assertIn("did not return one successful JSON response", result.stderr)
+        self.assertIn("permission", result.stderr)
 
     def test_propagates_cli_failure_with_stderr_and_json_error(self):
         self.env["TEST_AGY_MODE"] = "cli-error"

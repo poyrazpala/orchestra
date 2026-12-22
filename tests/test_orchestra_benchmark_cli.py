@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import tests  # Must stay first: isolates settings, tools and the network.
+
 import io
 import json
 import os
@@ -118,12 +120,12 @@ class BenchmarkCLIIntegrationTests(unittest.TestCase):
                 tokens_verified=True,
                 cost_verified=True,
             )
-            for cid in cases.list_case_ids("chef")
+            for cid in cases.list_case_ids("chief")
         )
         run = bench.create_benchmark_run(
             [
                 bench.CandidateResult(
-                    role="chef",
+                    role="chief",
                     candidate=bench.CandidateSpec(provider="codex", model="gpt-test-b", effort="low"),
                     trials=trials,
                 )
@@ -145,7 +147,7 @@ class BenchmarkCLIIntegrationTests(unittest.TestCase):
             invalid_cases = [
                 # Over cap (>3 candidates)
                 {
-                    "chef": [
+                    "chief": [
                         {"provider": "codex", "model": "gpt-test-a", "effort": "low"},
                         {"provider": "codex", "model": "gpt-test-a", "effort": "medium"},
                         {"provider": "codex", "model": "gpt-test-a", "effort": "high"},
@@ -155,13 +157,13 @@ class BenchmarkCLIIntegrationTests(unittest.TestCase):
                 # Invalid role
                 {"unknown_role": [{"provider": "codex", "model": "gpt-test-a", "effort": "low"}]},
                 # OpenCode disallowed outside execution
-                {"chef": [{"provider": "opencode", "model": "open/test-model"}]},
+                {"chief": [{"provider": "opencode", "model": "open/test-model"}]},
                 # Model missing in catalog
-                {"chef": [{"provider": "codex", "model": "gpt-missing", "effort": "low"}]},
+                {"chief": [{"provider": "codex", "model": "gpt-missing", "effort": "low"}]},
                 # Effort unsupported by catalog entry
-                {"chef": [{"provider": "codex", "model": "gpt-test-b", "effort": "high"}]},
+                {"chief": [{"provider": "codex", "model": "gpt-test-b", "effort": "high"}]},
                 # Empty candidate list
-                {"chef": []},
+                {"chief": []},
             ]
             for payload in invalid_cases:
                 with self.assertRaises(bench.BenchmarkValidationError):
@@ -177,7 +179,7 @@ class BenchmarkCLIIntegrationTests(unittest.TestCase):
             symlink_store.symlink_to(store)
             with self.assertRaises(bench.BenchmarkStoreError):
                 cli.run_benchmark(
-                    {"chef": [{"provider": "codex", "model": "gpt-test-a", "effort": "low"}]},
+                    {"chief": [{"provider": "codex", "model": "gpt-test-a", "effort": "low"}]},
                     store_path=symlink_store,
                     catalog_loader=catalog_loader,
                     adapter=adapter,
@@ -218,8 +220,8 @@ class BenchmarkCLIIntegrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             dup_file = Path(tmp) / "candidates.json"
             dup_file.write_text(
-                '{"chef":[{"provider":"codex","model":"gpt-test-a"}],'
-                '"chef":[{"provider":"codex","model":"gpt-test-b"}]}',
+                '{"chief":[{"provider":"codex","model":"gpt-test-a"}],'
+                '"chief":[{"provider":"codex","model":"gpt-test-b"}]}',
                 encoding="utf-8",
             )
             with self.assertRaises(cli.BenchmarkCLIError):
@@ -339,7 +341,7 @@ class BenchmarkCLIIntegrationTests(unittest.TestCase):
             secret = "SECRET-RESPONSE-TOKEN-XYZ"
 
             def responder(role, candidate, case):
-                if case.case_id == "chef_01_plan_json":
+                if case.case_id == "chief_01_plan_json":
                     # Missing output/total -> keep nulls; unverified cost_usd ignored
                     return bench.RawTrialResponse(
                         text=_expected_text(case),
@@ -351,7 +353,7 @@ class BenchmarkCLIIntegrationTests(unittest.TestCase):
                         tokens_verified=False,
                         cost_verified=False,
                     )
-                if case.case_id == "chef_02_acceptance_json":
+                if case.case_id == "chief_02_acceptance_json":
                     # Provider error containing secret must be sanitized
                     return bench.RawTrialResponse(
                         text=secret,
@@ -372,7 +374,7 @@ class BenchmarkCLIIntegrationTests(unittest.TestCase):
 
             adapter = _BasicProtocolAdapter(responder)
             cli.run_benchmark(
-                {"chef": [{"provider": "codex", "model": "gpt-test-a", "effort": "low"}]},
+                {"chief": [{"provider": "codex", "model": "gpt-test-a", "effort": "low"}]},
                 rates=rates,
                 store_path=store,
                 catalog_loader=catalog_loader,
@@ -407,7 +409,7 @@ class BenchmarkCLIIntegrationTests(unittest.TestCase):
             home = Path(tmp)
             store, seed_raw = self._seed_store(home)
             catalog_loader = _CountingCatalogLoader(self._base_catalogs())
-            candidates = {"chef": [{"provider": "codex", "model": "gpt-test-a", "effort": "low"}]}
+            candidates = {"chief": [{"provider": "codex", "model": "gpt-test-a", "effort": "low"}]}
 
             # 1) Total monotonic deadline exceeded mid-run
             clock = _FakeClock()
@@ -479,12 +481,33 @@ class BenchmarkCLIIntegrationTests(unittest.TestCase):
                 )
             self.assertEqual(store.read_text(encoding="utf-8"), seed_raw)
 
+            # 5) A spent quota ends the run instead of becoming failed trials of the models
+            def limited_responder(role, candidate, case, timeout_seconds):
+                if case.case_id != cases.list_case_ids("chief")[-1]:
+                    return bench.RawTrialResponse(text=_expected_text(case))
+                raise bench.ProviderLimitError("codex reached its usage limit.")
+
+            with self.assertRaises(bench.ProviderLimitError):
+                cli.run_benchmark(
+                    candidates,
+                    store_path=store,
+                    catalog_loader=catalog_loader,
+                    adapter=_FakeAdapter(limited_responder),
+                )
+            self.assertEqual(store.read_text(encoding="utf-8"), seed_raw)
+            with (
+                patch.object(cli, "run_benchmark", side_effect=bench.ProviderLimitError("usage limit")),
+                patch("sys.stderr", new_callable=io.StringIO) as stderr,
+            ):
+                self.assertEqual(cli.main(["run", str(cand_file)]), 1)
+            self.assertIn("usage limit", stderr.getvalue())
+
     def test_check_catalog_is_order_stable_and_read_only(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             store = home / bench.DEFAULT_STORE_FILENAME
             role_file = home / "orchestra-role-models.json"
-            role_raw = '{"chef":{"provider":"codex","model":"gpt-test-b"}}\n'
+            role_raw = '{"chief":{"provider":"codex","model":"gpt-test-b"}}\n'
             role_file.write_text(role_raw, encoding="utf-8")
 
             ordered_loader = _CountingCatalogLoader(
@@ -496,7 +519,7 @@ class BenchmarkCLIIntegrationTests(unittest.TestCase):
                 }
             )
             cli.run_benchmark(
-                {"chef": [{"provider": "codex", "model": "gpt-test-a", "effort": "low"}]},
+                {"chief": [{"provider": "codex", "model": "gpt-test-a", "effort": "low"}]},
                 store_path=store,
                 catalog_loader=ordered_loader,
                 adapter=_FakeAdapter(lambda r, c, case, t: bench.RawTrialResponse(text=_expected_text(case))),
@@ -556,7 +579,7 @@ class BenchmarkCLIIntegrationTests(unittest.TestCase):
                 # Prove ProviderBenchmarkAdapter itself only calls the snapshot loader once
                 run = cli.run_benchmark(
                     {
-                        "chef": [
+                        "chief": [
                             {"provider": "codex", "model": "gpt-test-a", "effort": "low"},
                             {"provider": "codex", "model": "gpt-test-b", "effort": "low"},
                         ]
@@ -574,7 +597,7 @@ class BenchmarkCLIIntegrationTests(unittest.TestCase):
             cand_file = home / "candidates.json"
             rates_file = home / "rates.json"
             cand_file.write_text(
-                json.dumps({"chef": [{"provider": "codex", "model": "gpt-test-a", "effort": "low"}]}),
+                json.dumps({"chief": [{"provider": "codex", "model": "gpt-test-a", "effort": "low"}]}),
                 encoding="utf-8",
             )
             rates_file.write_text(

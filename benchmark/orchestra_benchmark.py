@@ -15,7 +15,13 @@ from tempfile import NamedTemporaryFile
 from typing import Any, Mapping, Protocol, Sequence
 import uuid
 
-from benchmark.orchestra_benchmark_cases import BENCHMARK_ROLES, BenchmarkCase, SUITE_VERSION, list_case_ids
+from benchmark.orchestra_benchmark_cases import (
+    BENCHMARK_ROLES,
+    BenchmarkCase,
+    SUITE_VERSION,
+    list_case_ids,
+    rename_role,
+)
 
 
 SCHEMA_VERSION = "2.0"
@@ -39,6 +45,7 @@ VALID_EFFORTS_CODEX: tuple[str, ...] = (
     "xhigh",
     "max",
     "ultra",
+    "persistent",
 )
 
 FORBIDDEN_STORE_FILENAMES: frozenset[str] = frozenset(
@@ -59,6 +66,10 @@ _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 class BenchmarkValidationError(ValueError):
     """Raised when benchmark inputs, candidates, or metrics are invalid."""
+
+
+class ProviderLimitError(RuntimeError):
+    """Raised when a provider refuses a call because the user's quota is spent."""
 
 
 class BenchmarkStoreError(RuntimeError):
@@ -792,4 +803,4 @@ def load_benchmark_run(path: str | Path) -> BenchmarkRun:
         data = json.loads(raw_text)
     except json.JSONDecodeError as exc:
         raise BenchmarkStoreError(f"Benchmark record is invalid JSON: {exc}") from exc
-    return _validate_run_dict(data)
+    return _validate_run_dict(rename_role(data))

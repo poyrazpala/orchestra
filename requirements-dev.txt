@@ -1,0 +1,2 @@
+# Only for `python3 -m tests.run --coverage`; Orchestra itself needs no packages.
+coverage>=7,<8

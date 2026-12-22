@@ -8,6 +8,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import tempfile
@@ -18,6 +19,7 @@ import providers
 from benchmark.orchestra_benchmark import (
     BenchmarkValidationError,
     CandidateSpec,
+    ProviderLimitError,
     RawTrialResponse,
     validate_candidate,
 )
@@ -31,6 +33,14 @@ OPENCODE_DENY_CONFIG: dict[str, Any] = {
     "permissions": [{"action": "*", "resource": "*", "effect": "deny"}],
     "policies": [{"action": "tool.use", "resource": "*", "effect": "deny"}],
 }
+
+# Headless agy cannot ask for a permission, so an open request ends the turn with an empty answer.
+# A refusal goes back to the model, which then answers without tools, as the fixtures intend.
+AGY_DENY_SETTINGS: dict[str, Any] = {
+    "permissions": {"allow": [], "ask": [], "deny": ["command(*)", "read_file(*)"]},
+}
+
+_LIMIT_RE = re.compile(r"usage limit|rate.?limit|quota|resource.?exhausted|\b429\b", re.IGNORECASE)
 
 _SAFE_STATUS_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
 
@@ -88,6 +98,13 @@ def _elapsed_ms(start: float, clock: Callable[[], float]) -> int:
 
 def _error_response(message: str, latency_ms: int) -> RawTrialResponse:
     return RawTrialResponse(text="", latency_ms=latency_ms, error=message)
+
+
+def _check_limit(provider: str, outcome: _ProcessOutcome, response: RawTrialResponse) -> RawTrialResponse:
+    """Return the response unless the call failed because of the user's quota."""
+    if response.error is not None and _LIMIT_RE.search(outcome.stdout + outcome.stderr):
+        raise ProviderLimitError(f"{provider} reached its usage limit.")
+    return response
 
 
 def validate_candidate_in_catalog(
@@ -673,7 +690,7 @@ class ProviderBenchmarkAdapter:
                     popen_factory=self._popen_factory,
                     clock=self._clock,
                 )
-                return _parse_codex_response(outcome, last_message_path)
+                return _check_limit("codex", outcome, _parse_codex_response(outcome, last_message_path))
 
             if spec.provider == "antigravity":
                 args = [
@@ -681,6 +698,7 @@ class ProviderBenchmarkAdapter:
                     "--model", spec.model,
                     "--mode", "plan",
                     "--sandbox",
+                    "--settings", json.dumps(AGY_DENY_SETTINGS),
                     "--disable-slash-commands",
                     "--output-format", "json",
                     "--print-timeout", f"{max(1, math.ceil(timeout))}s",
@@ -692,13 +710,14 @@ class ProviderBenchmarkAdapter:
                     args,
                     cwd=temp_dir,
                     prompt=None,
-                    env=None,
+                    # The /model hook must not take a benchmark call for the user's own chat.
+                    env={**os.environ, "ORKESTRA_TASK": "1"},
                     timeout_seconds=timeout,
                     grace_seconds=self._terminate_grace_seconds,
                     popen_factory=self._popen_factory,
                     clock=self._clock,
                 )
-                return _parse_antigravity_response(outcome)
+                return _check_limit("antigravity", outcome, _parse_antigravity_response(outcome))
 
             env = os.environ.copy()
             env["OPENCODE_CONFIG_CONTENT"] = json.dumps(
@@ -707,6 +726,8 @@ class ProviderBenchmarkAdapter:
             args = [
                 executable,
                 "run",
+                # The shared background server would do the work and ignore the deny rules.
+                "--standalone",
                 "--model", spec.model,
                 "--format", "json",
                 "--archived",
@@ -723,4 +744,4 @@ class ProviderBenchmarkAdapter:
                 popen_factory=self._popen_factory,
                 clock=self._clock,
             )
-            return _parse_opencode_response(outcome)
+            return _check_limit("opencode", outcome, _parse_opencode_response(outcome))

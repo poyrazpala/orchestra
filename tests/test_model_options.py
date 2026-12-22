@@ -1,3 +1,5 @@
+import tests  # Must stay first: isolates settings, tools and the network.
+
 import json
 import os
 from pathlib import Path

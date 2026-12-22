@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build and launch a local Codex with a native /orchestra command."""
 
+from contextlib import contextmanager
 import fcntl
 import os
 from pathlib import Path
@@ -15,16 +16,11 @@ import time
 ROOT = Path(__file__).resolve().parent
 BUILD = ROOT / ".orkestra" / "native"
 BINARY = BUILD / "codex"
-TAG = "rust-v0.173.0"
+TAG = "rust-v0.179.0"  # The release the patches below were written for and tested with.
 UPSTREAM = "https://github.com/openai/codex.git"
 UPDATE_INTERVAL = 24 * 60 * 60
-SLASH_COMMAND_PATH = "codex-rs/tui/src/slash_command.rs"
-OLD_ORCHESTRA_DESCRIPTIONS = (
-    "open the Orchestra panel to plan and run tasks",
-    "plan and run tasks with Orchestra",
-)
 PATCHES = {
-    SLASH_COMMAND_PATH: (
+    "codex-rs/tui/src/slash_command.rs": (
         ("    Skills,\n", "    Skills,\n    Orchestra,\n"),
         (
             "            SlashCommand::Skills =>",
@@ -89,8 +85,11 @@ PATCHES = {
     "codex-rs/tui/src/chatwidget/input_submission.rs": (
         (
             "        let op = AppCommand::user_turn(",
-            """        if render_in_history && source == UserMessageSource::Prompt && reply_text.is_none() {
-            self.append_orchestra_profile(&text, &mut items);
+            """        if render_in_history
+            && matches!(source, UserMessageSource::Prompt | UserMessageSource::StartupPrompt)
+            && reply_text.is_none()
+        {
+            self.add_orchestra_context(&text, &mut items);
         }
         let op = AppCommand::user_turn(""",
         ),
@@ -168,15 +167,7 @@ PATCHES = {
             "            }\n"
             "            event => (event, None),\n"
             "        };\n"
-            "        if matches!(\n"
-            "            event,\n"
-            "            AppEvent::ApplyModelSelection { .. }\n"
-            "                | AppEvent::SelectSessionModel { .. }\n"
-            "                | AppEvent::ApplyAdvancedReasoning { .. }\n"
-            "                | AppEvent::UpdateLunaReserveReasoning { .. }\n"
-            "        ) || (from_model_picker && matches!(event, AppEvent::UpdateModel(_))) {\n"
-            "            self.chat_widget.pause_orchestra_for_model_selection();\n"
-            "        }\n",
+            "        self.chat_widget.pause_orchestra_on_model_choice(&event, from_model_picker);\n",
         ),
         (
             "            AppEvent::OpenReviewCustomPrompt => {\n"
@@ -202,32 +193,30 @@ NEW_FILES = {
 }
 
 
-def apply_patch(source):
+def apply_patch(git, source):
+    """Write the patched files. Patches start from the upstream text, so older ones never remain."""
+    def run_git(*args):
+        return subprocess.check_output([git, "-C", source, *args], encoding="utf-8")
+
     updates = {}
     for relative, rules in PATCHES.items():
-        path = source / relative
-        original = path.read_text(encoding="utf-8")
-        revised = original
-        if relative == SLASH_COMMAND_PATH:
-            for description in OLD_ORCHESTRA_DESCRIPTIONS:
-                old_line = f'            SlashCommand::Orchestra => "{description}",\n'
-                revised = revised.replace(old_line, "", 1)
+        revised = run_git("show", f"HEAD:{relative}")
         for before, after in rules:
-            if revised.count(after) == 1:
-                continue
             if revised.count(before) != 1:
                 raise RuntimeError(f"Codex kaynak düzeni beklenenden farklı. {relative}")
             revised = revised.replace(before, after, 1)
-        if revised != original:
-            updates[path] = revised
+        updates[relative] = revised
     for relative, origin in NEW_FILES.items():
-        target = source / relative
-        content = origin.read_text(encoding="utf-8")
-        if not target.exists() or target.read_text(encoding="utf-8") != content:
-            updates[target] = content
-    for path, revised in updates.items():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(revised, encoding="utf-8")
+        updates[relative] = origin.read_text(encoding="utf-8")
+    for relative in run_git("diff", "--name-only", "HEAD").splitlines():
+        if relative not in updates and relative != "codex-rs/Cargo.lock":
+            updates[relative] = run_git("show", f"HEAD:{relative}")
+    for relative, content in updates.items():
+        path = source / relative
+        # Cargo compiles a file again when it is written, even with the same content.
+        if not path.is_file() or path.read_text(encoding="utf-8") != content:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
 
 
 def rust_cargo():
@@ -264,6 +253,7 @@ def apply_fast_build_defaults(cargo_env):
     cargo_env.setdefault("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "16")
     cargo_env.setdefault("CARGO_PROFILE_RELEASE_DEBUG", "0")
     cargo_env.setdefault("CARGO_PROFILE_RELEASE_STRIP", "symbols")
+    cargo_env.setdefault("CARGO_PROFILE_DEV_DEBUG", "0")
     cargo_env.setdefault("CARGO_INCREMENTAL", "1")
     try:
         ram_bytes = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
@@ -280,14 +270,15 @@ def cleanup_build_artifacts(build_dir):
         return
     for entry in build_dir.iterdir():
         if entry.is_dir() and not entry.is_symlink() and (
-            entry.name == "target"
-            or entry.name == "source"
+            entry.name in ("target", "source")
             or entry.name.startswith(("source-", "clone-", "install-"))
         ):
             shutil.rmtree(entry, ignore_errors=True)
 
 
-def build(tag=None):
+@contextmanager
+def patched_source(tag=None):
+    """Lock the build folder and yield the tag, cargo, its environment and the patched workspace."""
     cargo = rust_cargo()
     git = shutil.which("git")
     if not git:
@@ -296,12 +287,9 @@ def build(tag=None):
     with (BUILD / "build.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if tag is None:
-            tag = TAG
-            if BINARY.is_file():
-                version = binary_version(BINARY)
-                stable_version(version)
-                tag = f"rust-v{version}"
-        source = BUILD / ("source" if tag == TAG else f"source-{tag}")
+            installed = installed_version()
+            tag = f"rust-v{installed}" if installed else TAG
+        source = BUILD / f"source-{tag}"
         if not source.exists():
             with TemporaryDirectory(dir=BUILD, prefix="clone-") as staging:
                 checkout = Path(staging) / "source"
@@ -313,18 +301,27 @@ def build(tag=None):
         ).strip()
         if head != tagged:
             raise RuntimeError(f"Yerel Codex kaynak kodu {tag} sürümüyle eşleşmiyor.")
-        try:
-            apply_patch(source)
-        except RuntimeError:
-            # Reset patched upstream files if an older /orchestra patch is present.
-            subprocess.run([git, "-C", source, "checkout", "--", *PATCHES], check=True)
-            apply_patch(source)
+        apply_patch(git, source)
         workspace = source / "codex-rs"
         cargo_env = os.environ.copy()
         apply_fast_build_defaults(cargo_env)
         if lockfile_needs_refresh(workspace / "Cargo.lock", tag):
             # Upstream release tags bump workspace versions without updating Cargo.lock.
             subprocess.run([cargo, "update", "--workspace"], cwd=workspace, env=cargo_env, check=True)
+        yield tag, cargo, cargo_env, workspace
+
+
+def run_panel_tests():
+    with patched_source() as (_, cargo, cargo_env, workspace):
+        subprocess.run(
+            [cargo, "test", "--locked", "--target-dir", BUILD / "target", "-p", "codex-tui", "--lib", "orchestra"],
+            cwd=workspace, env=cargo_env, check=True,
+        )
+    print("Derleme önbelleği korundu. ./codex-orchestra --build bitince siler.")
+
+
+def build(tag=None):
+    with patched_source(tag) as (tag, cargo, cargo_env, workspace):
         target = BUILD / "target"
         subprocess.run(
             [cargo, "build", "--locked", "--release", "--target-dir", target,
@@ -336,7 +333,7 @@ def build(tag=None):
         with TemporaryDirectory(dir=BUILD, prefix="install-") as staging:
             binary = Path(staging) / "codex"
             shutil.copy2(target / "release" / "codex", binary)
-            if tag != TAG and binary_version(binary) != tag.removeprefix("rust-v"):
+            if binary_version(binary) != tag.removeprefix("rust-v"):
                 raise RuntimeError(f"Derlenen Codex, beklenen {tag} sürümünü bildirmedi.")
             binary.replace(BINARY)
         cleanup_build_artifacts(BUILD)
@@ -347,6 +344,16 @@ def build(tag=None):
 def binary_version(binary):
     output = subprocess.check_output([binary, "--version"], text=True, timeout=10)
     return output.strip().removeprefix("codex-cli ")
+
+
+def installed_version():
+    """Stable version of the installed build. None if it is missing or no longer runs."""
+    try:
+        version = binary_version(BINARY)
+        stable_version(version)
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        return None
+    return version
 
 
 def stable_version(version):
@@ -372,11 +379,10 @@ def update(background=False):
              "--fetch-timeout=10000"], text=True, timeout=20,
         ).strip()
         latest_version = stable_version(latest)
-        if BINARY.is_file():
-            installed = binary_version(BINARY)
-            if stable_version(installed) >= latest_version:
-                print(f"Orchestra güncel. Codex {installed}")
-                return
+        installed = installed_version()
+        if installed and stable_version(installed) >= latest_version:
+            print(f"Orchestra güncel. Codex {installed}")
+            return
         print(f"Orchestra için Codex {latest} derleniyor.", flush=True)
         build(f"rust-v{latest}")
 
@@ -428,12 +434,14 @@ if __name__ == "__main__":
         shell_entry = Path(sys.argv[0]).is_symlink()
         if sys.argv[1:] == ["--build"]:
             build()
+        elif sys.argv[1:] == ["--test"]:
+            run_panel_tests()
         elif sys.argv[1:] == ["--update"]:
             update()
         elif sys.argv[1:] == ["--update-background"]:
             update(background=True)
         elif not shell_entry and sys.argv[1:] == ["--help"]:
-            print("Kullanım: ./codex-orchestra --build | --update | [CODEX SEÇENEKLERİ]")
+            print("Kullanım: ./codex-orchestra --build | --test | --update | [CODEX SEÇENEKLERİ]")
         else:
             launch(sys.argv[1:], preserve_cwd=shell_entry)
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:

@@ -101,7 +101,12 @@ else
 fi
 
 caller_dir=$(pwd -P) || fail 'cannot determine physical working directory'
-tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/agy-delegate.XXXXXX") || fail 'cannot create temporary directory'
+# Read-only runs may not read the home folder, so staged copies have to be outside it.
+tmp_root=${TMPDIR:-/tmp}
+case "$(cd "$tmp_root" 2>/dev/null && pwd -P)/" in
+  "$(cd "$HOME" 2>/dev/null && pwd -P)"/*) tmp_root=/tmp ;;
+esac
+tmp_dir=$(mktemp -d "$tmp_root/agy-delegate.XXXXXX") || fail 'cannot create temporary directory'
 cleanup() { rm -rf "$tmp_dir"; }
 trap cleanup EXIT
 trap 'exit 129' HUP
@@ -146,7 +151,12 @@ fi
 if [ "$write" = true ]; then
   set -- --mode auto --sandbox --output-format json "--print-timeout=$timeout" "--print=$prompt"
 else
-  set -- --mode plan --sandbox --output-format json "--print-timeout=$timeout" "--print=$prompt"
+  # Plan mode alone still reads any file. Headless agy cannot ask for permission either: an open
+  # request ends the turn with an empty answer, while a refusal goes back to the model.
+  settings=$(jq -cn --arg home "$HOME" \
+    '{permissions: {deny: ["command(*)", "read_file(\($home))"]}}') || fail 'cannot build the permission rules'
+  set -- --mode plan --sandbox "--settings=$settings" --output-format json \
+    "--print-timeout=$timeout" "--print=$prompt"
 fi
 [ -z "$model" ] || set -- "$@" "--model=$model"
 [ -z "$effort" ] || set -- "$@" "--effort=$effort"
@@ -154,7 +164,8 @@ fi
 
 cli_stdout="$tmp_dir/.agy.stdout"
 cli_stderr="$tmp_dir/.agy.stderr"
-(cd "$work_dir" && "$agy_bin" "$@") >"$cli_stdout" 2>"$cli_stderr"
+# The /model hook must not take a delegated run for the user's own chat.
+(cd "$work_dir" && ORKESTRA_TASK=1 "$agy_bin" "$@") >"$cli_stdout" 2>"$cli_stderr"
 cli_status=$?
 
 if [ "$cli_status" -ne 0 ]; then
@@ -170,7 +181,7 @@ if ! jq -e -s 'length == 1 and (.[0] | type == "object" and .status == "SUCCESS"
   if jq -e -s 'length == 1 and (.[0] | type == "object" and (.error | type == "string") and (.error | length > 0))' "$cli_stdout" >/dev/null 2>&1; then
     jq -r '.error' "$cli_stdout" >&2
   else
-    printf 'delegate.sh: Antigravity did not return one successful JSON response.\n' >&2
+    printf 'delegate.sh: Antigravity did not return one successful JSON response. An empty answer usually means that the model asked for a permission, which headless mode cannot grant.\n' >&2
     [ ! -s "$cli_stdout" ] || cat "$cli_stdout" >&2
   fi
   exit 1

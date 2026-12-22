@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import tests  # Must stay first: isolates settings, tools and the network.
+
 import json
 from pathlib import Path
 import tempfile
@@ -41,7 +43,7 @@ class BenchmarkCasesTests(unittest.TestCase):
     def test_each_role_has_three_unique_static_fixtures(self):
         self.assertEqual(
             cases.BENCHMARK_ROLES,
-            ("chef", "reasoning", "execution", "debugging", "testing"),
+            ("chief", "reasoning", "execution", "debugging", "testing"),
         )
         grouped = cases.get_all_cases()
         self.assertEqual(set(grouped.keys()), set(cases.BENCHMARK_ROLES))
@@ -108,9 +110,9 @@ class BenchmarkCasesTests(unittest.TestCase):
         self.assertFalse(cases.evaluate_case(matrix_case, json.dumps(bad_matrix))[0])
 
     def test_exact_text_matching_respects_case_sensitivity(self):
-        chef_role = cases.get_cases_for_role("chef")[2]
-        self.assertTrue(cases.evaluate_case(chef_role, "Debugging")[0])
-        self.assertFalse(cases.evaluate_case(chef_role, "testing")[0])
+        chief_role = cases.get_cases_for_role("chief")[2]
+        self.assertTrue(cases.evaluate_case(chief_role, "Debugging")[0])
+        self.assertFalse(cases.evaluate_case(chief_role, "testing")[0])
 
         slug_case = cases.get_cases_for_role("execution")[2]
         self.assertTrue(cases.evaluate_case(slug_case, "benchmark-store-v1")[0])
@@ -159,7 +161,7 @@ class CandidateValidationTests(unittest.TestCase):
     def test_valid_candidates_and_opencode_execution_without_effort(self):
         validated = bench.validate_candidates_by_role(
             {
-                "chef": [{"provider": "codex", "model": "gpt-6.2-astra", "effort": "high"}],
+                "chief": [{"provider": "codex", "model": "gpt-6.2-astra", "effort": "high"}],
                 "execution": [
                     {"provider": "opencode", "model": "opencode/big-pickle"},
                     {"provider": "antigravity", "model": "Claude Sonnet 5.5 (Low)"},
@@ -175,15 +177,15 @@ class CandidateValidationTests(unittest.TestCase):
 
     def test_rejects_invalid_candidates_and_flat_null_effort(self):
         invalid_cases = [
-            ("chef", {"provider": "opencode", "model": "opencode/big-pickle"}),
+            ("chief", {"provider": "opencode", "model": "opencode/big-pickle"}),
             ("debugging", {"provider": "opencode", "model": "opencode/big-pickle"}),
             ("execution", {"provider": "opencode", "model": "opencode/big-pickle", "effort": "low"}),
             ("execution", {"provider": "opencode", "model": "opencode/big-pickle", "effort": ""}),
             ("unknown", {"provider": "codex", "model": "m1"}),
-            ("chef", {"provider": "other", "model": "m1"}),
-            ("chef", {"provider": "codex", "model": "bad model"}),
-            ("chef", {"provider": "antigravity", "model": "m1", "effort": "ultra"}),
-            ("chef", {"provider": "codex", "model": "m1", "extra": "nope"}),
+            ("chief", {"provider": "other", "model": "m1"}),
+            ("chief", {"provider": "codex", "model": "bad model"}),
+            ("chief", {"provider": "antigravity", "model": "m1", "effort": "ultra"}),
+            ("chief", {"provider": "codex", "model": "m1", "extra": "nope"}),
         ]
         for role, spec in invalid_cases:
             with self.assertRaises(bench.BenchmarkValidationError):
@@ -204,7 +206,7 @@ class CandidateValidationTests(unittest.TestCase):
             )
         with self.assertRaises(bench.BenchmarkValidationError):
             bench.validate_flat_assignments(
-                {"chef": {"provider": "codex", "model": "m1", "effort": None}}
+                {"chief": {"provider": "codex", "model": "m1", "effort": None}}
             )
 
 
@@ -212,33 +214,33 @@ class OptimizerTests(unittest.TestCase):
     def test_optimized_balances_time_and_tokens_after_filtering_by_accuracy(self):
         def result(model, time, tokens, flags=(True, True, True), provider="codex"):
             return bench.build_candidate_result(
-                "chef",
+                "chief",
                 bench.CandidateSpec(provider, model),
-                _make_trials("chef", flags, latency_ms=time, tokens=tokens, tokens_verified=True),
+                _make_trials("chief", flags, latency_ms=time, tokens=tokens, tokens_verified=True),
             )
 
         fast = result("fast", 10, 100)
         balanced = result("balanced", 12, 12)
         lean = result("lean", 100, 10)
         alternatives = bench.optimize_profiles([lean, fast, balanced]).profiles
-        self.assertEqual(alternatives["quality"]["chef"]["model"], "fast")
-        self.assertEqual(alternatives["token_savings"]["chef"]["model"], "lean")
-        self.assertEqual(alternatives["optimized"]["chef"]["model"], "balanced")
+        self.assertEqual(alternatives["quality"]["chief"]["model"], "fast")
+        self.assertEqual(alternatives["token_savings"]["chief"]["model"], "lean")
+        self.assertEqual(alternatives["optimized"]["chief"]["model"], "balanced")
 
         less_accurate = result("less-accurate", 1, 1, (True, True, False), "antigravity")
         unknown = result("missing-tokens", 1, None)
         self.assertEqual(
-            bench.optimize_profiles([less_accurate, unknown, balanced]).profiles["optimized"]["chef"]["model"],
+            bench.optimize_profiles([less_accurate, unknown, balanced]).profiles["optimized"]["chief"]["model"],
             "balanced",
         )
         incomplete = bench.build_candidate_result(
-            "chef", balanced.candidate, balanced.trials[:2],
+            "chief", balanced.candidate, balanced.trials[:2],
         )
-        self.assertNotIn("chef", bench.optimize_profiles([incomplete]).profiles["optimized"])
+        self.assertNotIn("chief", bench.optimize_profiles([incomplete]).profiles["optimized"])
         for tokens in (1, 10000):
             slower_provider = result("other", 13, tokens, provider="antigravity")
             self.assertEqual(
-                bench.optimize_profiles([slower_provider, balanced]).profiles["optimized"]["chef"]["model"],
+                bench.optimize_profiles([slower_provider, balanced]).profiles["optimized"]["chief"]["model"],
                 "balanced",
             )
 
@@ -246,15 +248,15 @@ class OptimizerTests(unittest.TestCase):
         # Unknown 3/3 must win quality, but be eliminated BEFORE quality ranking
         # in token_savings and economic so known 2/3 wins those sets.
         unknown_3_of_3 = bench.build_candidate_result(
-            "chef",
+            "chief",
             bench.CandidateSpec("antigravity", "unknown-three-of-three"),
-            _make_trials("chef", (True, True, True), tokens=None, cost_usd=None, latency_ms=100),
+            _make_trials("chief", (True, True, True), tokens=None, cost_usd=None, latency_ms=100),
         )
         known_2_of_3 = bench.build_candidate_result(
-            "chef",
+            "chief",
             bench.CandidateSpec("codex", "known-two-of-three", "medium"),
             _make_trials(
-                "chef",
+                "chief",
                 (True, True, False),
                 tokens=400,
                 cost_usd=0.04,
@@ -264,9 +266,9 @@ class OptimizerTests(unittest.TestCase):
             ),
         )
         opt = bench.optimize_profiles([unknown_3_of_3, known_2_of_3])
-        self.assertEqual(opt.profiles["quality"]["chef"]["model"], "unknown-three-of-three")
-        self.assertEqual(opt.profiles["token_savings"]["chef"]["model"], "known-two-of-three")
-        self.assertEqual(opt.profiles["economic"]["chef"]["model"], "known-two-of-three")
+        self.assertEqual(opt.profiles["quality"]["chief"]["model"], "unknown-three-of-three")
+        self.assertEqual(opt.profiles["token_savings"]["chief"]["model"], "known-two-of-three")
+        self.assertEqual(opt.profiles["economic"]["chief"]["model"], "known-two-of-three")
 
     def test_all_unknown_omits_role_from_token_and_economic_only(self):
         only_unknown = bench.build_candidate_result(
@@ -410,6 +412,20 @@ class BenchmarkStoreTests(unittest.TestCase):
             self.assertEqual(loaded.profiles["quality"], legacy.profiles["quality"])
             self.assertEqual(loaded.profiles["optimized"]["computer_use"], verified["computer_use"])
             self.assertEqual(bench.refresh_optimized_profile(loaded), loaded)
+
+    def test_record_saved_with_the_old_chef_name_loads_as_chief(self):
+        run = bench.create_benchmark_run(
+            [bench.build_candidate_result(
+                "chief", bench.CandidateSpec("codex", "m1"), _make_trials("chief", (True, True, True)),
+            )],
+            bench.compute_catalog_fingerprint({"codex": [{"model": "m1"}]}),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / bench.DEFAULT_STORE_FILENAME
+            old = json.dumps(run.to_dict()).replace("chief", "chef")
+            self.assertIn('"chef_01_plan_json"', old)
+            path.write_text(old, encoding="utf-8")
+            self.assertEqual(bench.load_benchmark_run(path), run)
 
     def _sample_run(self) -> bench.BenchmarkRun:
         fingerprint = bench.compute_catalog_fingerprint({"codex": [{"model": "m1"}]})

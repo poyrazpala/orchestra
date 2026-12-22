@@ -233,7 +233,7 @@ async fn role_selection_persists_effort_until_changed_or_cleared() {
 }
 
 #[tokio::test]
-async fn ordinary_prompt_includes_saved_profile_after_original_text() {
+async fn ordinary_prompt_carries_the_saved_profile_out_of_sight() {
     let (mut chat, _events, mut operations) = chat_with_thread().await;
     let json = r#"{"testing":{"provider":"codex","model":"test-model","effort":"medium"}}"#;
     std::fs::write(
@@ -248,18 +248,15 @@ async fn ordinary_prompt_includes_saved_profile_after_original_text() {
             _ => None,
         })
         .unwrap();
-    let texts: Vec<_> = items
-        .iter()
-        .filter_map(|i| match i {
-            UserInput::Text { text, .. } => Some(text.as_str()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(texts.len(), 2);
-    assert_eq!(texts[0], "Testleri çalıştır");
-    assert!(texts[1].contains("yalnızca yönlendirme"));
-    assert!(texts[1].contains("Orkestra planı veya iş akışı başlatmaz"));
-    assert!(texts[1].contains(json));
+    // The chat title, the resumed chat and editing an earlier prompt all use the visible part.
+    let visible = ChatWidget::user_message_display_from_inputs(&items).message;
+    assert_eq!(visible, "Testleri çalıştır");
+    let [UserInput::Text { text, .. }] = items.as_slice() else {
+        panic!("expected one text item, got {items:?}");
+    };
+    assert!(text.contains("yalnızca yönlendirme"));
+    assert!(text.contains("Orkestra planı veya iş akışı başlatmaz"));
+    assert!(text.contains(json));
 }
 
 #[tokio::test]
@@ -320,10 +317,18 @@ async fn model_selection_pauses_orchestra_until_saved_again_via_orchestra() {
     assert!(chat.is_orchestra_paused());
     assert_eq!(chat.orchestra_roles_json(), None);
 
-    submit_composer_command(&mut chat, "Tek modelle devam et");
-    let texts = submitted_texts(&mut operations);
-    assert_eq!(texts, vec!["Tek modelle devam et"]);
-    chat.on_task_complete(None, /*completion*/ None, /*from_replay*/ false);
+    // Earlier prompts still carry the roles, so every paused prompt has to cancel them.
+    for prompt in ["Tek modelle devam et", "Bir adım daha"] {
+        submit_composer_command(&mut chat, prompt);
+        let texts = submitted_texts(&mut operations);
+        assert_eq!(texts.len(), 1);
+        let (visible, _) = crate::user_prompt::extract_prompt_request_with_offset(&texts[0]);
+        assert_eq!(visible, prompt);
+        assert!(texts[0].contains("Orkestra duraklatıldı"), "{texts:?}");
+        assert!(texts[0].contains("artık geçerli değil"), "{texts:?}");
+        assert!(!texts[0].contains("test-model"), "{texts:?}");
+        chat.on_task_complete(None, /*completion*/ None, /*from_replay*/ false);
+    }
 
     chat.open_orchestra_panel(None);
     let popup = render_bottom_popup(&chat, 100);
@@ -354,13 +359,140 @@ async fn model_selection_pauses_orchestra_until_saved_again_via_orchestra() {
     assert!(texts[0].contains("Orkestra ile devam et"));
     assert!(texts[0].contains("yalnızca yönlendirme"));
     assert!(texts[0].contains(json));
+    assert!(!texts[0].contains("duraklatıldı"));
 }
 
 #[tokio::test]
 async fn model_selection_without_saved_roles_does_not_pause_orchestra() {
-    let (mut chat, _events, _operations) = chat_with_thread().await;
+    let (mut chat, _events, mut operations) = chat_with_thread().await;
     chat.pause_orchestra_for_model_selection();
     assert!(!chat.is_orchestra_paused());
+    submit_composer_command(&mut chat, "Merhaba");
+    assert_eq!(submitted_texts(&mut operations), vec!["Merhaba"]);
+}
+
+#[tokio::test]
+async fn clearing_roles_cancels_them_only_in_chats_that_received_them() {
+    let (mut chat, _events, mut operations) = chat_with_thread().await;
+    let (mut other, _other_events, mut other_operations) = chat_with_thread().await;
+    let profile = chat.config.codex_home.join("orchestra-role-models.json");
+    std::fs::write(&profile, r#"{"testing":{"provider":"codex","model":"t"}}"#).unwrap();
+    submit_composer_command(&mut chat, "Rollerle başla");
+    assert!(submitted_texts(&mut operations)[0].contains("yalnızca yönlendirme"));
+    chat.on_task_complete(None, /*completion*/ None, /*from_replay*/ false);
+
+    std::fs::write(&profile, "{}").unwrap();
+    submit_composer_command(&mut chat, "Rolsüz devam et");
+    let texts = submitted_texts(&mut operations);
+    assert!(texts[0].contains("Orkestra kapatıldı"), "{texts:?}");
+
+    submit_composer_command(&mut other, "Hiç rol görmedim");
+    assert_eq!(
+        submitted_texts(&mut other_operations),
+        vec!["Hiç rol görmedim"]
+    );
+}
+
+#[tokio::test]
+async fn only_a_model_choice_pauses_orchestra() {
+    let (mut chat, _events, _operations) = chat_with_thread().await;
+    let profile = chat.config.codex_home.join("orchestra-role-models.json");
+    std::fs::write(profile, r#"{"testing":{"provider":"codex","model":"t"}}"#).unwrap();
+    let marker = chat.config.codex_home.join("orchestra-paused");
+    let model = chat.current_model().to_string();
+    let paused_by = |chat: &mut ChatWidget, event: AppEvent, from_picker| {
+        chat.pause_orchestra_on_model_choice(&event, from_picker);
+        std::fs::remove_file(&marker).is_ok()
+    };
+    let select = |model: &str, effort| AppEvent::SelectSessionModel {
+        model: model.into(),
+        effort,
+        service_tier: None,
+    };
+    let high = Some(ReasoningEffortConfig::High);
+    let persistent = Some(ReasoningEffortConfig::Persistent);
+
+    chat.set_reasoning_effort(high.clone());
+    // Choosing the model that is already active is still a choice.
+    assert!(paused_by(&mut chat, select(&model, high.clone()), true));
+    assert!(paused_by(&mut chat, select("other", high.clone()), true));
+    assert!(paused_by(&mut chat, select("other", persistent.clone()), true));
+    assert!(paused_by(&mut chat, AppEvent::UpdateModel("other".into()), true));
+    let advanced = AppEvent::ApplyAdvancedReasoning {
+        model: model.clone(),
+        effort: ReasoningEffortConfig::High,
+    };
+    assert!(paused_by(&mut chat, advanced, false));
+
+    // Codex itself, an effort change, `/persistent` and `/goal` do not choose a model.
+    assert!(!paused_by(&mut chat, AppEvent::UpdateModel("other".into()), false));
+    assert!(!paused_by(&mut chat, AppEvent::UpdateReasoningEffort(high.clone()), true));
+    assert!(!paused_by(&mut chat, select(&model, persistent.clone()), true));
+    chat.set_reasoning_effort(persistent);
+    assert!(!paused_by(&mut chat, select(&model, high), true));
+}
+
+#[tokio::test]
+async fn first_prompt_from_the_command_line_carries_saved_roles() {
+    let (mut chat, _events, mut operations) = chat_with_thread().await;
+    let json = r#"{"testing":{"provider":"codex","model":"t"}}"#;
+    std::fs::write(
+        chat.config.codex_home.join("orchestra-role-models.json"),
+        json,
+    )
+    .unwrap();
+    assert!(chat.submit_prompt("Testleri çalıştır".into(), UserMessageSource::StartupPrompt));
+    let texts = submitted_texts(&mut operations);
+    assert_eq!(texts.len(), 1);
+    assert!(texts[0].contains(json), "{texts:?}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn pausing_replaces_a_linked_marker_and_keeps_its_target() {
+    let (mut chat, _events, _operations) = chat_with_thread().await;
+    let home = chat.config.codex_home.clone();
+    std::fs::write(
+        home.join("orchestra-role-models.json"),
+        r#"{"testing":{"provider":"codex","model":"t"}}"#,
+    )
+    .unwrap();
+    let target = home.join("notes.txt");
+    std::os::unix::fs::symlink(&target, home.join("orchestra-paused")).unwrap();
+    chat.pause_orchestra_for_model_selection();
+    assert!(chat.is_orchestra_paused());
+    assert!(!target.exists());
+}
+
+#[tokio::test]
+async fn files_saved_with_the_old_chef_key_are_read_as_chief() {
+    use crate::chatwidget::orchestra_panel::load_benchmark_store;
+    let (chat, _events, _operations) = chat_with_thread().await;
+    let home = chat.config.codex_home.clone();
+    let old = r#"{"chef":{"provider":"codex","model":"lead"}}"#;
+    let new = old.replace("chef", "chief");
+    std::fs::write(home.join("orchestra-role-models.json"), old).unwrap();
+    assert_eq!(chat.orchestra_roles_json().as_deref(), Some(new.as_str()));
+
+    let set = format!(
+        r#"{{"version":1,"set":"quality","run_id":"r","created_at":"c","roles":{}}}"#,
+        old.replace("lead", "set-lead")
+    );
+    std::fs::write(home.join("orchestra-active-set.json"), set).unwrap();
+    let expected = new.replace("lead", "set-lead");
+    assert_eq!(chat.orchestra_roles_json(), Some(expected));
+
+    let store = home.join("benchmark-results.json");
+    let profiles = format!(r#"{{"quality":{old},"token_savings":{{}},"economic":{{}}}}"#);
+    std::fs::write(
+        &store,
+        format!(
+            r#"{{"schema_version":"2.0","run_id":"r","created_at":"c","profiles":{profiles}}}"#
+        ),
+    )
+    .unwrap();
+    let loaded = load_benchmark_store(&store).unwrap();
+    assert!(format!("{loaded:?}").contains("Chief"), "{loaded:?}");
 }
 
 #[tokio::test]
@@ -448,13 +580,13 @@ async fn invalid_opencode_profile_entries_are_rejected() {
 }
 
 #[tokio::test]
-async fn chef_and_computer_use_route_work_without_starting_a_plan() {
-    let (mut chat, _events, _operations) = chat_with_thread().await;
+async fn chief_and_computer_use_route_work_without_starting_a_plan() {
+    let (chat, _events, _operations) = chat_with_thread().await;
     let profile = chat.config.codex_home.join("orchestra-role-models.json");
-    let json = r#"{"chef":{"provider":"codex","model":"lead"},"computer_use":{"provider":"codex","model":"ui"}}"#;
+    let json = r#"{"chief":{"provider":"codex","model":"lead"},"computer_use":{"provider":"codex","model":"ui"}}"#;
     std::fs::write(&profile, json).unwrap();
     let mut items = Vec::new();
-    chat.append_orchestra_profile("Arayüzü incele", &mut items);
+    chat.add_orchestra_context("Arayüzü incele", &mut items);
     let [UserInput::Text { text, .. }] = items.as_slice() else {
         panic!("expected one routing instruction");
     };
@@ -468,7 +600,7 @@ async fn chef_and_computer_use_route_work_without_starting_a_plan() {
         Some(antigravity_json.as_str())
     );
     let mut agy_items = Vec::new();
-    chat.append_orchestra_profile("Arayüzü incele", &mut agy_items);
+    chat.add_orchestra_context("Arayüzü incele", &mut agy_items);
     let [UserInput::Text { text, .. }] = agy_items.as_slice() else {
         panic!("expected one routing instruction for antigravity");
     };
@@ -490,7 +622,7 @@ async fn every_role_allows_antigravity_in_provider_picker() {
     };
 
     for (key, expected_role) in [
-        ('1', Role::Chef),
+        ('1', Role::Chief),
         ('2', Role::Reasoning),
         ('3', Role::Execution),
         ('4', Role::Debugging),
@@ -520,9 +652,9 @@ async fn every_role_allows_antigravity_in_provider_picker() {
 }
 
 #[tokio::test]
-async fn chief_label_keeps_chef_key_and_shows_role_guide() {
+async fn chief_is_saved_under_its_own_key_and_shows_role_guide() {
     use crate::chatwidget::orchestra_panel::Role;
-    assert_eq!(serde_json::to_string(&Role::Chef).unwrap(), r#""chef""#);
+    assert_eq!(serde_json::to_string(&Role::Chief).unwrap(), r#""chief""#);
 
     let (mut chat, mut events, _operations) = chat_with_thread().await;
     let mut press = |chat: &mut ChatWidget, key| {

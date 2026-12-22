@@ -24,6 +24,7 @@ from benchmark.orchestra_benchmark import (
     OPTIMIZED_ROLES,
     PROVIDERS,
     PROFILE_NAMES,
+    ProviderLimitError,
     RawTrialResponse,
     TrialMetric,
     compute_catalog_fingerprint,
@@ -415,6 +416,8 @@ def run_benchmark(
                         raw = runner.run_case(role, spec, case, timeout_seconds=call_timeout)
                     else:
                         raw = runner.run_case(role, spec, case)
+                except ProviderLimitError:
+                    raise
                 except Exception:
                     trial = TrialMetric(
                         case_id=case.case_id,
@@ -637,7 +640,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except KeyboardInterrupt:
         print("Interrupted; existing benchmark record preserved.", file=sys.stderr)
         return 130
-    except (BenchmarkCLIError, BenchmarkValidationError, BenchmarkStoreError) as exc:
+    except (BenchmarkCLIError, BenchmarkValidationError, BenchmarkStoreError, ProviderLimitError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     return 1

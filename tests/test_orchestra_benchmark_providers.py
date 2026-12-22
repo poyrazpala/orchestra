@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import tests  # Must stay first: isolates settings, tools and the network.
+
 import json
+import os
 from pathlib import Path
 import signal
 import subprocess
@@ -12,6 +15,7 @@ from unittest.mock import patch
 from benchmark.orchestra_benchmark import (
     BenchmarkValidationError,
     CandidateSpec,
+    ProviderLimitError,
     RawTrialResponse,
     TrialMetric,
     build_candidate_result,
@@ -384,6 +388,7 @@ class AntigravityAdapterTests(unittest.TestCase):
         def fake_popen(args, **kwargs):
             captured["args"] = list(args)
             captured["cwd"] = Path(kwargs["cwd"])
+            captured["env"] = kwargs["env"]
             captured["start_new_session"] = kwargs.get("start_new_session")
             payload = {
                 "status": "SUCCESS",
@@ -424,6 +429,13 @@ class AntigravityAdapterTests(unittest.TestCase):
         for forbidden in ("auto", "accept-edits", "--dangerously-skip-permissions"):
             self.assertNotIn(forbidden, args)
         self.assertNotIn(case.expected, " ".join(args))
+        # An open permission request ends a headless turn with an empty answer; a refusal does not.
+        self.assertEqual(json.loads(args[args.index("--settings") + 1]), {
+            "permissions": {"allow": [], "ask": [], "deny": ["command(*)", "read_file(*)"]},
+        })
+        # The /model hook must leave benchmark calls alone.
+        self.assertEqual(captured["env"]["ORKESTRA_TASK"], "1")
+        self.assertEqual(captured["env"]["HOME"], os.environ["HOME"])
 
     def test_agy_explicit_total_and_error_sanitization(self):
         case = _sample_case()
@@ -540,6 +552,8 @@ class OpenCodeAdapterTests(unittest.TestCase):
         self.assertFalse(captured["cwd"].exists())
         self.assertEqual(args[args.index("--format") + 1], "json")
         self.assertIn("--archived", args)
+        # Without this flag a shared background server does the work and ignores the deny rules.
+        self.assertIn("--standalone", args)
         self.assertNotIn("--auto", args)
         self.assertNotIn("--effort", args)
         self.assertEqual(args[-1], case.prompt)
@@ -620,6 +634,39 @@ class OpenCodeAdapterTests(unittest.TestCase):
         self.assertIsNotNone(r_err.error)
         self.assertNotIn("SECRET_OPENCODE_TOKEN", r_err.error or "")
         self.assertNotIn("SECRET_STDERR", r_err.error or "")
+
+
+class UsageLimitTests(unittest.TestCase):
+    """A spent quota says nothing about the model, so it must not become a failed trial."""
+
+    CODEX = {"type": "turn.failed", "error": {"message": "You\u2019ve hit your usage limit. Upgrade to Pro"}}
+    OPENCODE = {"type": "error", "error": {"type": "provider.free-limit", "message": "Free usage limit reached."}}
+
+    def run_with(self, provider: str, model: str, **process) -> RawTrialResponse:
+        adapter = bp.ProviderBenchmarkAdapter(
+            catalog_loader=_sample_catalog, executable_resolver=lambda _: "/fake/tool",
+            popen_factory=lambda *a, **kw: _FakeProcess(**process),
+        )
+        return adapter.run_case("execution", CandidateSpec(provider, model), _sample_case())
+
+    def test_limit_messages_of_every_provider_stop_the_benchmark(self):
+        for provider, model, process in (
+            ("codex", "gpt-5-mini", {"returncode": 1, "stdout": json.dumps(self.CODEX)}),
+            ("codex", "gpt-5-mini", {"returncode": 0, "stdout": json.dumps(self.CODEX)}),
+            ("antigravity", "gemini-4-neon-high",
+             {"returncode": 1, "stdout": json.dumps({"status": "ERROR", "error": "RESOURCE_EXHAUSTED: quota"})}),
+            ("antigravity", "gemini-4-neon-high", {"returncode": 1, "stderr": "HTTP 429 Too Many Requests"}),
+            ("opencode", "opencode/big-pickle", {"returncode": 1, "stdout": json.dumps(self.OPENCODE)}),
+        ):
+            with self.subTest(provider=provider, process=process), \
+                    self.assertRaisesRegex(ProviderLimitError, provider):
+                self.run_with(provider, model, **process)
+
+    def test_other_errors_and_answers_that_mention_a_limit_are_ordinary_results(self):
+        response = self.run_with("codex", "gpt-5-mini", returncode=1, stderr="model not found (code 14290)")
+        self.assertEqual(response.error, "codex exited with code 1")
+        answer = json.dumps({"status": "SUCCESS", "response": "The rate limit is 429 per hour."})
+        self.assertIsNone(self.run_with("antigravity", "gemini-4-neon-high", stdout=answer).error)
 
 
 class ProcessLifecycleTests(unittest.TestCase):

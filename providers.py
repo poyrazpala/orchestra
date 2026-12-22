@@ -5,12 +5,19 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
+import time
+import uuid
 
 
 CATALOG_TIMEOUT = 30
 TASK_TIMEOUT = 900
+STOP_GRACE = 2
+
+_running: set[subprocess.Popen] = set()
+_cancelled = False
 
 
 def _executable(provider: str) -> str:
@@ -39,29 +46,83 @@ def _executable(provider: str) -> str:
     return str(Path(executable).absolute())
 
 
+def _signal(pid: int, number: int) -> bool:
+    try:
+        os.kill(pid, number)
+    except (ProcessLookupError, PermissionError):
+        return False
+    return True
+
+
+def _stop(process: subprocess.Popen) -> None:
+    """Stop a tool and every program it has started.
+
+    The `codex` command is a wrapper and OpenCode moves its server to another process group, so
+    stopping only the first process or its group would leave the agent editing files.
+    """
+    children = {}
+    try:
+        listing = subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True).stdout
+    except OSError:
+        listing = ""
+    for line in listing.splitlines():
+        pid, parent = map(int, line.split())
+        children.setdefault(parent, []).append(pid)
+    tree = [process.pid]
+    for pid in tree:  # Grows while it is read.
+        tree.extend(children.get(pid, ()))
+    for number in (signal.SIGTERM, signal.SIGKILL):
+        tree = [pid for pid in tree if _signal(pid, number)]
+        deadline = time.monotonic() + STOP_GRACE
+        while tree and time.monotonic() < deadline:
+            time.sleep(0.05)
+            process.poll()
+            tree = [pid for pid in tree if _signal(pid, 0)]
+
+
+def cancel() -> None:
+    """Stop every running tool and let no other one start, because the user has ended the run."""
+    global _cancelled
+    _cancelled = True
+    for process in tuple(_running):
+        _stop(process)
+
+
 def _invoke(
     args: list[str],
     *,
     cwd: Path | None = None,
     prompt: str | None = None,
-    timeout: int = TASK_TIMEOUT,
+    timeout: float = TASK_TIMEOUT,
+    env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    stdin = {"input": prompt} if prompt is not None else {"stdin": subprocess.DEVNULL}
     command = Path(args[0]).name
     try:
-        return subprocess.run(
+        with subprocess.Popen(
             args,
             cwd=cwd,
-            capture_output=True,
+            env=env,
+            stdin=subprocess.DEVNULL if prompt is None else subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             encoding="utf-8",
             errors="replace",
-            timeout=timeout,
-            **stdin,
-        )
+        ) as process:
+            _running.add(process)
+            try:
+                if _cancelled:
+                    raise RuntimeError(f"{command} başlatılmadı, çalışma iptal edildi.")
+                stdout, stderr = process.communicate(prompt, timeout=timeout)
+            except BaseException:
+                _stop(process)
+                raise
+            finally:
+                _running.discard(process)
     except subprocess.TimeoutExpired as error:
         raise RuntimeError(f"{command} {timeout} saniye içinde yanıt vermedi.") from error
     except OSError as error:
         raise RuntimeError(f"{command} başlatılamadı: {error}") from error
+    return subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
 
 
 def _process_error(result: subprocess.CompletedProcess[str], detail: str = "") -> RuntimeError:
@@ -263,13 +324,12 @@ def model_options(provider: str) -> list[dict]:
 
 def run_task(task: dict, workspace: Path, prompt: str) -> str:
     provider = task["provider"]
-    if provider == "codex":
-        return _run_codex(task, workspace, prompt)
-    if provider == "antigravity":
-        return _run_antigravity(task, workspace, prompt)
-    if provider == "opencode":
-        return _run_opencode(task, workspace, prompt)
-    raise RuntimeError(f"Bilinmeyen sağlayıcı: {provider}")
+    runners = {"codex": _run_codex, "antigravity": _run_antigravity, "opencode": _run_opencode}
+    if provider not in runners:
+        raise RuntimeError(f"Bilinmeyen sağlayıcı: {provider}")
+    answer = runners[provider](task, workspace, prompt)
+    # An answer cut inside an emoji holds half a character, which cannot be written to a file.
+    return answer.encode("utf-8", "replace").decode("utf-8")
 
 
 def _used_ui(events: str) -> bool:
@@ -337,11 +397,17 @@ def _copy_selected_files(files: list[str], workspace: Path, directory: Path) -> 
             raise RuntimeError(f"Antigravity için dosya kopyalanamadı: {filename}") from error
 
 
+def _staging_root() -> str | None:
+    """Folder for staged copies. It must be outside the home folder, which the agent cannot read."""
+    inside_home = Path(tempfile.gettempdir()).resolve().is_relative_to(Path.home().resolve())
+    return "/tmp" if inside_home else None
+
+
 def _run_antigravity(task: dict, workspace: Path, prompt: str) -> str:
     write = task.get("write", False)
     if write and task.get("files"):
         raise RuntimeError("Antigravity yazma görevlerinde files kullanılamaz; görev çalışma alanında çalışır.")
-    with tempfile.TemporaryDirectory(prefix="orchestra-agy-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="orchestra-agy-", dir=_staging_root()) as temporary:
         directory = workspace if write else Path(temporary)
         if not write:
             _copy_selected_files(task.get("files", []), workspace, directory)
@@ -360,7 +426,14 @@ def _run_antigravity(task: dict, workspace: Path, prompt: str) -> str:
         ]
         if effort:
             args.extend(["--effort", effort])
-        result = _invoke([*args, "-p", prompt], cwd=directory)
+        if not write and task.get("role") != "computer_use":
+            # Plan mode alone still reads any file and runs commands the user has allowed elsewhere.
+            # Headless agy cannot ask either: an open request ends the turn with an empty answer,
+            # while a refusal goes back to the model, which then works with the staged files.
+            denied = ["command(*)", f"read_file({Path.home()})"]
+            args.extend(["--settings", json.dumps({"permissions": {"deny": denied}})])
+        # The /model hook must not take a delegated run for the user's own chat.
+        result = _invoke([*args, "-p", prompt], cwd=directory, env={**os.environ, "ORKESTRA_TASK": "1"})
         try:
             payload = json.loads(result.stdout)
         except ValueError as error:
@@ -375,7 +448,10 @@ def _run_antigravity(task: dict, workspace: Path, prompt: str) -> str:
             raise _process_error(result, str(detail) if detail else "")
         response = payload.get("response")
         if not isinstance(response, str) or not response.strip():
-            raise RuntimeError("Antigravity boş sonuç döndürdü.")
+            raise RuntimeError(
+                "Antigravity boş sonuç döndürdü. Model büyük olasılıkla izin isteyen bir araç çağırdı; "
+                "bu modda izin sorulamaz."
+            )
         response = response.strip()
         if task.get("role") == "computer_use":
             status, _, observation = response.partition("\n")
@@ -402,16 +478,33 @@ def _opencode_error_detail(error: object) -> str:
 def _run_opencode(task: dict, workspace: Path, prompt: str) -> str:
     if task.get("effort"):
         raise RuntimeError("OpenCode görevleri effort parametresini desteklemez.")
+    # The shared background server ignores the settings of a single run and outlives a timeout.
     args = [
         _executable("opencode"),
         "run",
+        "--standalone",
         "--model", task["model"],
         "--format", "json",
         "--archived",
     ]
+    env = None
     if task.get("write", False):
         args.append("--auto")
-    result = _invoke([*args, "--", prompt], cwd=workspace)
+    else:
+        # OpenCode has no read-only mode and lets a project redefine its agents. This agent has an
+        # unpredictable name, and the project's own settings and plugins are not loaded.
+        agent = f"orchestra-readonly-{uuid.uuid4().hex}"
+        rules = [{"action": "*", "resource": "*", "effect": "deny"}] + [
+            {"action": action, "resource": "*", "effect": "allow"}
+            for action in ("read", "glob", "grep", "list")
+        ]
+        config = {"agents": {agent: {
+            "mode": "primary", "description": "Orchestra read-only task", "permissions": rules,
+        }}}
+        args.extend(["--agent", agent])
+        env = {**os.environ, "OPENCODE_CONFIG_CONTENT": json.dumps(config),
+               "OPENCODE_DISABLE_PROJECT_CONFIG": "1"}
+    result = _invoke([*args, "--", prompt], cwd=workspace, env=env)
 
     parts = []
     error_detail = ""

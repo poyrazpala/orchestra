@@ -10,7 +10,7 @@ from typing import Any
 
 SUITE_VERSION = "2.0"
 BENCHMARK_ROLES: tuple[str, ...] = (
-    "chef",
+    "chief",
     "reasoning",
     "execution",
     "debugging",
@@ -20,6 +20,17 @@ BENCHMARK_ROLES: tuple[str, ...] = (
 _FENCE_RE = re.compile(
     r"^\s*```(?:json|text)?\s*\n(.*?)\n\s*```\s*$", re.DOTALL | re.IGNORECASE
 )
+
+
+def rename_role(value: Any, old: str = "chef", new: str = "chief") -> Any:
+    """Rename a role and its case ids in saved data. The chief role was once called `chef`."""
+    if isinstance(value, dict):
+        return {rename_role(key, old, new): rename_role(item, old, new) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [rename_role(item, old, new) for item in value]
+    if isinstance(value, str):
+        return re.sub(rf"\A{old}(?=_|\Z)", new, value)
+    return value
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,10 +90,10 @@ def evaluate_case(case: BenchmarkCase, response_text: str) -> tuple[bool, str]:
 
 
 BENCHMARK_CASES: tuple[BenchmarkCase, ...] = (
-    # chef (3)
+    # chief (3)
     BenchmarkCase(
-        case_id="chef_01_plan_json",
-        role="chef",
+        case_id="chief_01_plan_json",
+        role="chief",
         prompt=(
             "Build a sequential plan with three tasks: task t1 (testing) depends on e1, "
             "task e1 (execution) depends on r1, and task r1 (reasoning) has no dependencies. "
@@ -99,8 +110,8 @@ BENCHMARK_CASES: tuple[BenchmarkCase, ...] = (
         },
     ),
     BenchmarkCase(
-        case_id="chef_02_acceptance_json",
-        role="chef",
+        case_id="chief_02_acceptance_json",
+        role="chief",
         prompt=(
             "A code change task must be owned by the execution role; it modifies repository files "
             "and must be verified with tests before acceptance. "
@@ -113,8 +124,8 @@ BENCHMARK_CASES: tuple[BenchmarkCase, ...] = (
         },
     ),
     BenchmarkCase(
-        case_id="chef_03_next_role",
-        role="chef",
+        case_id="chief_03_next_role",
+        role="chief",
         prompt=(
             "A test fails intermittently and the root cause is unknown. "
             "Reply with ONLY the first worker role: reasoning, execution, debugging, or testing."

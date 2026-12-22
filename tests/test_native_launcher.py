@@ -1,5 +1,8 @@
+import tests  # Must stay first: isolates settings, tools and the network.
+
 import os
 from pathlib import Path
+import re
 import runpy
 import subprocess
 import sys
@@ -9,6 +12,14 @@ from unittest.mock import patch
 
 
 LAUNCHER = Path(__file__).resolve().parents[1] / "codex-orchestra"
+TAG = runpy.run_path(str(LAUNCHER))["TAG"]
+VERSION = TAG.removeprefix("rust-v")
+LOCKFILE = f'[[package]]\nname = "codex-cli"\nversion = "{VERSION}"\n'
+
+
+def tool_output(command, **_):
+    """Git reports the release commit; a Codex binary reports the release version."""
+    return f"codex-cli {VERSION}\n" if command[1:] == ["--version"] else "release-commit\n"
 
 
 class NativeLauncherTests(unittest.TestCase):
@@ -69,7 +80,7 @@ class NativeLauncherTests(unittest.TestCase):
         build = runpy.run_path(str(LAUNCHER))["build"]
         with tempfile.TemporaryDirectory() as directory:
             native = Path(directory)
-            workspace = native / "source" / "codex-rs"
+            workspace = native / f"source-{TAG}" / "codex-rs"
             workspace.mkdir(parents=True)
             lockfile = workspace / "Cargo.lock"
             lockfile.write_text('version = "0.0.0"\n')
@@ -80,12 +91,12 @@ class NativeLauncherTests(unittest.TestCase):
                 self.assertEqual(cwd, workspace)
                 self.assertEqual((env or {}).get("CARGO_NET_GIT_FETCH_WITH_CLI"), "true")
                 if command[1:] == ["update", "--workspace"]:
-                    lockfile.write_text('version = "0.173.0"\n')
+                    lockfile.write_text(LOCKFILE)
                     return
                 self.assertEqual(command[1], "build")
                 self.assertIn("--locked", command)
                 self.assertEqual(
-                    lockfile.read_text(), 'version = "0.173.0"\n',
+                    lockfile.read_text(), LOCKFILE,
                     "The launcher attempted a locked build with the stale release lockfile.",
                 )
                 target = command[command.index("--target-dir") + 1]
@@ -99,11 +110,11 @@ class NativeLauncherTests(unittest.TestCase):
                     BUILD=native,
                     BINARY=binary,
                     rust_cargo=lambda: "cargo",
-                    apply_patch=lambda source: None,
+                    apply_patch=lambda git, source: None,
                 ),
                 patch("shutil.which", return_value="git"),
                 patch.dict(os.environ, {}, clear=True),
-                patch("subprocess.check_output", return_value="release-commit\n"),
+                patch("subprocess.check_output", side_effect=tool_output),
                 patch("subprocess.run", side_effect=run_cargo),
             ):
                 build()
@@ -113,10 +124,10 @@ class NativeLauncherTests(unittest.TestCase):
         build = runpy.run_path(str(LAUNCHER))["build"]
         with tempfile.TemporaryDirectory() as directory:
             native = Path(directory)
-            workspace = native / "source" / "codex-rs"
+            workspace = native / f"source-{TAG}" / "codex-rs"
             workspace.mkdir(parents=True)
             lockfile = workspace / "Cargo.lock"
-            lockfile.write_text('[[package]]\nname = "codex-cli"\nversion = "0.173.0"\n')
+            lockfile.write_text(LOCKFILE)
             binary = native / "codex"
             commands = []
             captured_env = {}
@@ -136,11 +147,11 @@ class NativeLauncherTests(unittest.TestCase):
                     BUILD=native,
                     BINARY=binary,
                     rust_cargo=lambda: "cargo",
-                    apply_patch=lambda source: None,
+                    apply_patch=lambda git, source: None,
                 ),
                 patch("shutil.which", return_value="git"),
                 patch.dict(os.environ, {}, clear=True),
-                patch("subprocess.check_output", return_value="release-commit\n"),
+                patch("subprocess.check_output", side_effect=tool_output),
                 patch("subprocess.run", side_effect=run_cargo),
             ):
                 build()
@@ -213,121 +224,13 @@ class NativeLauncherTests(unittest.TestCase):
                 launcher["launch"](skipped_args, preserve_cwd=True)
             self.assertEqual(len(calls), 2)
 
-    def test_patch_installs_panel_sources_and_is_idempotent(self):
-        launcher = runpy.run_path(str(LAUNCHER))
-        with tempfile.TemporaryDirectory() as directory:
-            source = Path(directory)
-            for relative, rules in launcher["PATCHES"].items():
-                path = source / relative
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text("\n".join(before for before, _ in rules))
-            launcher["apply_patch"](source)
-            patched = {relative: (source / relative).read_text() for relative in launcher["PATCHES"]}
-            for relative, rules in launcher["PATCHES"].items():
-                for _, after in rules:
-                    self.assertEqual(patched[relative].count(after), 1, relative)
-            for relative, origin in launcher["NEW_FILES"].items():
-                self.assertEqual((source / relative).read_text(), origin.read_text())
-            dispatch = patched["codex-rs/tui/src/chatwidget/slash_dispatch.rs"]
-            self.assertIn("self.open_orchestra_panel(/*request*/ None);", dispatch)
-            self.assertIn("self.open_orchestra_panel(Some(message.text));", dispatch)
-            self.assertNotIn('insert_str("$orchestra ")', dispatch)
-            event_dispatch = patched["codex-rs/tui/src/app/event_dispatch.rs"]
-            self.assertIn("self.chat_widget.pause_orchestra_for_model_selection();", event_dispatch)
-            launcher["apply_patch"](source)
-            for relative in launcher["PATCHES"]:
-                self.assertEqual((source / relative).read_text(), patched[relative])
-
-    def test_patch_upgrades_the_existing_slash_description(self):
-        launcher = runpy.run_path(str(LAUNCHER))
-        with tempfile.TemporaryDirectory() as directory:
-            source = Path(directory)
-            for relative, rules in launcher["PATCHES"].items():
-                path = source / relative
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text("\n".join(before for before, _ in rules))
-            launcher["apply_patch"](source)
-
-            path = source / launcher["SLASH_COMMAND_PATH"]
-            patched = path.read_text()
-            old_description = launcher["OLD_ORCHESTRA_DESCRIPTIONS"][0]
-            path.write_text(patched.replace(
-                "open the Orchestra panel to manage role assignments", old_description,
-            ))
-            launcher["apply_patch"](source)
-
-            self.assertEqual(path.read_text(), patched)
-
-    def test_build_resets_only_patched_files_when_replacing_older_patch(self):
-        launcher = runpy.run_path(str(LAUNCHER))
-        build = launcher["build"]
-        with tempfile.TemporaryDirectory() as directory:
-            native = Path(directory)
-            workspace = native / "source" / "codex-rs"
-            workspace.mkdir(parents=True)
-            binary = native / "codex"
-            patch_attempts = []
-            git_commands = []
-
-            def fake_apply_patch(source):
-                patch_attempts.append(source)
-                if len(patch_attempts) == 1:
-                    raise RuntimeError("stale patch")
-
-            def run_command(command, *, cwd=None, check, env=None):
-                self.assertTrue(check)
-                if command[0] == "git":
-                    git_commands.append(command[1:])
-                    return
-                if command[1:] == ["update", "--workspace"]:
-                    return
-                target = command[command.index("--target-dir") + 1]
-                executable = Path(target) / "release" / "codex"
-                executable.parent.mkdir(parents=True)
-                executable.write_bytes(b"built codex")
-
-            with (
-                patch.dict(
-                    build.__globals__,
-                    BUILD=native,
-                    BINARY=binary,
-                    rust_cargo=lambda: "cargo",
-                    apply_patch=fake_apply_patch,
-                ),
-                patch("shutil.which", return_value="git"),
-                patch.dict(os.environ, {}, clear=True),
-                patch("subprocess.check_output", return_value="release-commit\n"),
-                patch("subprocess.run", side_effect=run_command),
-            ):
-                build()
-            self.assertEqual(len(patch_attempts), 2)
-            self.assertEqual(
-                git_commands,
-                [["-C", native / "source", "checkout", "--", *launcher["PATCHES"]]],
-            )
-
-    def test_unknown_source_layout_is_rejected_before_patching(self):
-        launcher = runpy.run_path(str(LAUNCHER))
-        with tempfile.TemporaryDirectory() as directory:
-            source = Path(directory)
-            first, second, *_ = launcher["PATCHES"]
-            first_path = source / first
-            first_path.parent.mkdir(parents=True)
-            original = "\n".join(before for before, _ in launcher["PATCHES"][first])
-            first_path.write_text(original)
-            (source / second).parent.mkdir(parents=True)
-            (source / second).write_text("unexpected upstream file")
-            with self.assertRaises(RuntimeError):
-                launcher["apply_patch"](source)
-            self.assertEqual(first_path.read_text(), original)
-
     def test_build_cleans_up_temp_source_and_target_after_install(self):
         build = runpy.run_path(str(LAUNCHER))["build"]
         with tempfile.TemporaryDirectory() as directory:
             native = Path(directory)
-            workspace = native / "source" / "codex-rs"
+            workspace = native / f"source-{TAG}" / "codex-rs"
             workspace.mkdir(parents=True)
-            (workspace / "Cargo.lock").write_text('[[package]]\nname = "codex-cli"\nversion = "0.173.0"\n')
+            (workspace / "Cargo.lock").write_text(LOCKFILE)
             old_source = native / "source-rust-v0.170.0"
             old_source.mkdir()
             checked = native / "update.checked"
@@ -346,11 +249,11 @@ class NativeLauncherTests(unittest.TestCase):
                     BUILD=native,
                     BINARY=binary,
                     rust_cargo=lambda: "cargo",
-                    apply_patch=lambda source: None,
+                    apply_patch=lambda git, source: None,
                 ),
                 patch("shutil.which", return_value="git"),
                 patch.dict(os.environ, {}, clear=True),
-                patch("subprocess.check_output", return_value="release-commit\n"),
+                patch("subprocess.check_output", side_effect=tool_output),
                 patch("subprocess.run", side_effect=run_cargo),
             ):
                 build()
@@ -358,16 +261,16 @@ class NativeLauncherTests(unittest.TestCase):
             self.assertTrue((native / "build.lock").is_file())
             self.assertTrue(checked.is_file())
             self.assertFalse((native / "target").exists())
-            self.assertFalse((native / "source").exists())
+            self.assertFalse((native / f"source-{TAG}").exists())
             self.assertFalse(old_source.exists())
 
     def test_build_preserves_cache_when_keep_env_is_set(self):
         build = runpy.run_path(str(LAUNCHER))["build"]
         with tempfile.TemporaryDirectory() as directory:
             native = Path(directory)
-            workspace = native / "source" / "codex-rs"
+            workspace = native / f"source-{TAG}" / "codex-rs"
             workspace.mkdir(parents=True)
-            (workspace / "Cargo.lock").write_text('[[package]]\nname = "codex-cli"\nversion = "0.173.0"\n')
+            (workspace / "Cargo.lock").write_text(LOCKFILE)
             binary = native / "codex"
 
             def run_cargo(command, *, cwd=None, check, env=None):
@@ -382,14 +285,86 @@ class NativeLauncherTests(unittest.TestCase):
                     BUILD=native,
                     BINARY=binary,
                     rust_cargo=lambda: "cargo",
-                    apply_patch=lambda source: None,
+                    apply_patch=lambda git, source: None,
                 ),
                 patch("shutil.which", return_value="git"),
                 patch.dict(os.environ, {"ORKESTRA_KEEP_BUILD_CACHE": "1"}, clear=True),
-                patch("subprocess.check_output", return_value="release-commit\n"),
+                patch("subprocess.check_output", side_effect=tool_output),
                 patch("subprocess.run", side_effect=run_cargo),
             ):
                 build()
             self.assertEqual(binary.read_bytes(), b"cached codex")
             self.assertTrue((native / "target").is_dir())
-            self.assertTrue((native / "source").is_dir())
+            self.assertTrue((native / f"source-{TAG}").is_dir())
+
+
+class PatchTests(unittest.TestCase):
+    def setUp(self):
+        self.launcher = runpy.run_path(str(LAUNCHER))
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.source = Path(directory.name)
+        self.upstream = {relative: "\n".join(before for before, _ in rules)
+                         for relative, rules in self.launcher["PATCHES"].items()}
+        for relative, content in {**self.upstream, "codex-rs/Cargo.lock": "released\n", "README.md": "Codex\n"}.items():
+            path = self.source / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
+        self.commit()
+
+    def commit(self):
+        for command in (["init", "-q"], ["add", "."], ["commit", "-q", "--no-verify", "-m", "release"]):
+            subprocess.run(["git", "-C", self.source, "-c", "user.name=t", "-c", "user.email=t@localhost",
+                            "-c", "commit.gpgsign=false", *command], check=True)
+
+    def apply(self):
+        self.launcher["apply_patch"]("git", self.source)
+        return {str(path.relative_to(self.source)): path.read_text()
+                for path in self.source.rglob("*") if path.is_file() and ".git" not in path.parts}
+
+    def test_every_patch_and_panel_source_is_installed(self):
+        files = self.apply()
+        for relative, rules in self.launcher["PATCHES"].items():
+            for _, after in rules:
+                self.assertEqual(files[relative].count(after), 1, relative)
+        for relative, origin in self.launcher["NEW_FILES"].items():
+            self.assertEqual(files[relative], origin.read_text())
+        dispatch = files["codex-rs/tui/src/chatwidget/slash_dispatch.rs"]
+        self.assertIn("self.open_orchestra_panel(/*request*/ None);", dispatch)
+        self.assertIn("self.open_orchestra_panel(Some(message.text));", dispatch)
+        self.assertNotIn('insert_str("$orchestra ")', dispatch)
+        event_dispatch = files["codex-rs/tui/src/app/event_dispatch.rs"]
+        self.assertIn("pause_orchestra_on_model_choice(&event, from_model_picker);", event_dispatch)
+
+    def test_panel_functions_used_by_the_patches_exist(self):
+        panel = "".join(origin.read_text() for origin in self.launcher["NEW_FILES"].values())
+        patched = "".join(after for rules in self.launcher["PATCHES"].values() for _, after in rules)
+        used = set(re.findall(r"\.(\w*orchestra\w*)\(", patched))
+        self.assertGreater(len(used), 2)
+        self.assertEqual({name for name in used if f"fn {name}(" not in panel}, set())
+
+    def test_second_run_writes_nothing(self):
+        files = self.apply()
+        for path in self.source.rglob("*.rs"):
+            os.utime(path, (1, 1))
+        self.assertEqual(self.apply(), files)
+        self.assertEqual({path.stat().st_mtime for path in self.source.rglob("*.rs")}, {1})
+
+    def test_older_patches_in_a_kept_source_are_replaced(self):
+        """An interrupted build keeps its source folder, and an update may then bring other patches."""
+        expected = self.apply()
+        for relative, content in self.upstream.items():
+            # The old patch leaves the text that the new one looks for in place.
+            (self.source / relative).write_text(content + "\nself.renamed_since_then();\n")
+        (self.source / "README.md").write_text("patched by an older version\n")
+        (self.source / "codex-rs/Cargo.lock").write_text("refreshed\n")
+        self.assertEqual(self.apply(), {**expected, "codex-rs/Cargo.lock": "refreshed\n"})
+
+    def test_unknown_source_layout_is_rejected_before_patching(self):
+        *_, last = self.upstream
+        (self.source / last).write_text("unexpected upstream file")
+        self.commit()
+        with self.assertRaisesRegex(RuntimeError, re.escape(last)):
+            self.apply()
+        for relative, content in self.upstream.items():
+            self.assertEqual((self.source / relative).read_text(), content if relative != last else "unexpected upstream file")
