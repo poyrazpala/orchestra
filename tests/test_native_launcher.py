@@ -1,11 +1,13 @@
 import tests  # Must stay first: isolates settings, tools and the network.
 
 import os
+from io import BytesIO
 from pathlib import Path
 import re
 import runpy
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -20,6 +22,12 @@ LOCKFILE = f'[[package]]\nname = "codex-cli"\nversion = "{VERSION}"\n'
 def tool_output(command, **_):
     """Git reports the release commit; a Codex binary reports the release version."""
     return f"codex-cli {VERSION}\n" if command[1:] == ["--version"] else "release-commit\n"
+
+
+def fetch_host(tag, folder):
+    host = folder / "codex-code-mode-host"
+    host.write_text(tag)
+    return host
 
 
 class NativeLauncherTests(unittest.TestCase):
@@ -76,6 +84,20 @@ class NativeLauncherTests(unittest.TestCase):
                 self.assertEqual(npm.call_count, 1)
             self.assertEqual(binary.read_bytes(), b"working Codex")
 
+    def test_build_takes_the_newer_of_the_tested_and_the_installed_release(self):
+        build = runpy.run_path(str(LAUNCHER))["build"]
+        for installed, expected in ((None, TAG), ("0.1.0", TAG), ("999.0.0", "rust-v999.0.0")):
+            with (
+                self.subTest(installed=installed), tempfile.TemporaryDirectory() as directory,
+                patch.dict(build.__globals__, BUILD=Path(directory), rust_cargo=lambda: "cargo",
+                           installed_version=lambda: installed),
+                patch("shutil.which", return_value="git"),
+                patch("subprocess.run", side_effect=ConnectionError) as clone,
+            ):
+                with self.assertRaises(ConnectionError):
+                    build()
+                self.assertIn(expected, clone.call_args.args[0])
+
     def test_build_refreshes_release_lockfile_before_locked_build(self):
         build = runpy.run_path(str(LAUNCHER))["build"]
         with tempfile.TemporaryDirectory() as directory:
@@ -111,6 +133,7 @@ class NativeLauncherTests(unittest.TestCase):
                     BINARY=binary,
                     rust_cargo=lambda: "cargo",
                     apply_patch=lambda git, source: None,
+                    script_host=fetch_host,
                 ),
                 patch("shutil.which", return_value="git"),
                 patch.dict(os.environ, {}, clear=True),
@@ -119,6 +142,39 @@ class NativeLauncherTests(unittest.TestCase):
             ):
                 build()
             self.assertEqual(binary.read_bytes(), b"built codex")
+            self.assertEqual((native / "codex-code-mode-host").read_text(), TAG)
+
+    def test_script_host_of_the_same_release_is_fetched(self):
+        script_host = runpy.run_path(str(LAUNCHER))["script_host"]
+        for system, machine, name in (
+            ("Darwin", "arm64", "codex-code-mode-host-aarch64-apple-darwin"),
+            ("Linux", "x86_64", "codex-code-mode-host-x86_64-unknown-linux-musl"),
+        ):
+            for packed in (name, "something-else"):
+                commands = []
+
+                def run(command, **_):
+                    commands.append([str(part) for part in command])
+                    if command[0] == "curl":
+                        with tarfile.open(command[command.index("-o") + 1], "w:gz") as archive:
+                            member = tarfile.TarInfo(packed)
+                            member.size = 4
+                            archive.addfile(member, BytesIO(b"host"))
+
+                with (
+                    self.subTest(name=name, packed=packed), tempfile.TemporaryDirectory() as directory,
+                    patch("platform.system", return_value=system), patch("platform.machine", return_value=machine),
+                    patch("subprocess.run", side_effect=run),
+                ):
+                    if packed != name:
+                        with self.assertRaisesRegex(RuntimeError, name):
+                            script_host(TAG, Path(directory))
+                        continue
+                    host = script_host(TAG, Path(directory))
+                    self.assertIn(f"https://github.com/openai/codex/releases/download/{TAG}/{name}.tar.gz", commands[0])
+                    self.assertEqual(commands[1], [str(host), "--help"])
+                    self.assertEqual((host.name, host.read_bytes()), ("codex-code-mode-host", b"host"))
+                    self.assertTrue(os.access(host, os.X_OK))
 
     def test_build_skips_workspace_update_when_lockfile_already_synced_and_sets_fast_defaults(self):
         build = runpy.run_path(str(LAUNCHER))["build"]
@@ -148,6 +204,7 @@ class NativeLauncherTests(unittest.TestCase):
                     BINARY=binary,
                     rust_cargo=lambda: "cargo",
                     apply_patch=lambda git, source: None,
+                    script_host=fetch_host,
                 ),
                 patch("shutil.which", return_value="git"),
                 patch.dict(os.environ, {}, clear=True),
@@ -250,6 +307,7 @@ class NativeLauncherTests(unittest.TestCase):
                     BINARY=binary,
                     rust_cargo=lambda: "cargo",
                     apply_patch=lambda git, source: None,
+                    script_host=fetch_host,
                 ),
                 patch("shutil.which", return_value="git"),
                 patch.dict(os.environ, {}, clear=True),
@@ -286,6 +344,7 @@ class NativeLauncherTests(unittest.TestCase):
                     BINARY=binary,
                     rust_cargo=lambda: "cargo",
                     apply_patch=lambda git, source: None,
+                    script_host=fetch_host,
                 ),
                 patch("shutil.which", return_value="git"),
                 patch.dict(os.environ, {"ORKESTRA_KEEP_BUILD_CACHE": "1"}, clear=True),
@@ -339,7 +398,7 @@ class PatchTests(unittest.TestCase):
     def test_panel_functions_used_by_the_patches_exist(self):
         panel = "".join(origin.read_text() for origin in self.launcher["NEW_FILES"].values())
         patched = "".join(after for rules in self.launcher["PATCHES"].values() for _, after in rules)
-        used = set(re.findall(r"\.(\w*orchestra\w*)\(", patched))
+        used = set(re.findall(r"(?:\.(?=\w*orchestra)|orchestra_panel::)(\w+)\(", patched))
         self.assertGreater(len(used), 2)
         self.assertEqual({name for name in used if f"fn {name}(" not in panel}, set())
 

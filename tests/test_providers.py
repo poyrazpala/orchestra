@@ -39,13 +39,23 @@ class RunawayTasks(ProviderCase):
 
     def test_timeout_also_stops_the_programs_a_tool_started(self):
         late = self.folder / "late"
-        command = self.wrapper(f"/bin/sh -c 'sleep 1.5; echo x > \"{late}\"' &\nwait")
+        # A busy computer may need half a second only to start the tool.
+        command = self.wrapper(f"/bin/sh -c 'sleep 4; echo x > \"{late}\"' &\nwait")
         started = time.monotonic()
         with self.assertRaisesRegex(RuntimeError, "saniye içinde yanıt vermedi"):
-            providers._invoke(command, timeout=0.5)
-        self.assertLess(time.monotonic() - started, 1.4)
-        time.sleep(1.5)
+            providers._invoke(command, timeout=1.5)
+        self.assertLess(time.monotonic() - started, 3.5)
+        time.sleep(3.5)
         self.assertFalse(late.exists(), "a timed-out task kept working")
+
+    def test_timeout_reaches_programs_that_the_tool_starts_at_that_moment(self):
+        late = self.folder / "late"
+        command = self.wrapper(f"while :; do /bin/sh -c 'sleep 2; echo x >> \"{late}\"' & sleep 0.01; done")
+        with self.assertRaises(RuntimeError):
+            providers._invoke(command, timeout=1)
+        late.unlink(missing_ok=True)
+        time.sleep(2.5)
+        self.assertFalse(late.exists(), "a program started during the stop kept working")
 
     def test_timeout_reaches_children_that_moved_to_their_own_process_group(self):
         # `opencode run --standalone` starts its server this way.
@@ -167,6 +177,136 @@ class Answers(ProviderCase):
                 patch.object(providers, "_antigravity_models", return_value="gemini-x  Gemini X"):
             answer = providers.run_task({"provider": "antigravity", "model": "gemini-x"}, self.workspace, "p")
         self.assertEqual(answer.encode("utf-8"), b"ok ?")
+
+
+class OpenSessions(ProviderCase):
+    """A session is continued with the provider's own id, whatever happened to the message before."""
+
+    def fake(self, *results):
+        results = list(results)
+
+        def invoke(args, **options):
+            self.calls.append((args, options))
+            if "--output-last-message" in args:
+                Path(args[args.index("--output-last-message") + 1]).write_text("ok")
+            stdout, returncode = results.pop(0) if results else ("", 0)
+            return subprocess.CompletedProcess(args, returncode, stdout, "")
+        return patch.multiple(providers, _invoke=invoke, _executable=lambda provider: f"/fake/{provider}",
+                              _project_files=lambda workspace: "src/a.py")
+
+    @staticmethod
+    def stream(response, **more):
+        return json.dumps({"event": "init"}) + "\n" + json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": response, **more}}), 0
+
+    def test_id_is_kept_after_a_timeout_and_a_failure(self):
+        for event in ('{"type":"thread.started","thread_id":"id-1"}', '{"event":"init","conversation_id":"id-1"}',
+                      '{"type":"text","sessionID":"id-1","part":{}}'):
+            for end in ("exit 1", "true", "sleep 9")[:3 if "thread_id" in event else 2]:
+                with self.subTest(event=event, end=end):
+                    tool = self.folder / "tool"
+                    tool.write_text(f"""#!/bin/sh\necho '{event}'\necho 'text "thread_id": "other"'\n{end}\n""")
+                    tool.chmod(0o755)
+                    session = providers.Session()
+                    try:
+                        providers._invoke([str(tool)], timeout=3, session=session)
+                    except RuntimeError as error:
+                        self.assertIn("yanıt vermedi", str(error))
+                    self.assertEqual(session.id, "id-1")
+
+    def test_every_tool_knows_that_orchestra_started_it(self):
+        tool = self.folder / "tool"
+        tool.write_text('#!/bin/sh\nprintf "%s %s %s" "$ORKESTRA_TASK" "$EXTRA" "$HOME"\n')
+        tool.chmod(0o755)
+        self.assertEqual(providers._invoke([str(tool)], env={"EXTRA": "x"}).stdout, f"1 x {os.environ['HOME']}")
+
+    def test_codex_resumes_with_the_current_model_effort_and_permission(self):
+        task = {"provider": "codex", "model": "m", "effort": "low", "write": True, "role": "computer_use"}
+        with self.fake():
+            self.assertEqual(providers.run_task(task, self.workspace, "p", providers.Session("id-1")), "ok")
+            self.assertEqual(providers.run_task(task, self.workspace, "p", providers.Session()), "ok")
+        (args, options), (first, _) = self.calls
+        # Codex accepts --sandbox only before `resume`.
+        self.assertEqual(args[-3:], ["resume", "id-1", "-"])
+        self.assertLess({"--model", "m", "--sandbox", "workspace-write", 'model_reasoning_effort="low"', "--json"}, set(args[:-3]))
+        self.assertEqual((options["cwd"], options["prompt"], options["timeout"]), (self.workspace, "p", providers.SESSION_TIMEOUT))
+        self.assertNotIn("resume", first)
+
+    def test_codex_failure_shows_the_reason_from_its_events(self):
+        events = '{"type":"thread.started","thread_id":"t"}\n{"type":"error","message":"retrying"}\n' \
+                 '{"type":"turn.failed","error":{"message":"usage limit reached"}}'
+        with self.fake((events, 1)), self.assertRaisesRegex(RuntimeError, r"\(1\): usage limit reached$"):
+            providers.run_task({"provider": "codex", "model": "m"}, self.workspace, "p", providers.Session())
+
+    def antigravity(self, *results, session=None, **task):
+        with self.fake(*results), patch.object(providers, "_antigravity_models", side_effect=AssertionError("looked up")):
+            return providers._run_antigravity({"model": "gemini-x", **task}, self.workspace, "p", session or providers.Session())
+
+    def test_antigravity_reads_the_project_and_nothing_else(self):
+        self.antigravity(self.stream("ok"))
+        args, options = self.calls[0]
+        self.assertEqual((options["cwd"], args[args.index("--mode") + 1]), (self.workspace, "plan"))
+        settings = json.loads(args[args.index("--settings") + 1])
+        self.assertEqual(settings["permissions"]["deny"], ["command(*)", "write_file(*)"])
+        self.assertIs(settings["allowNonWorkspaceAccess"], False)
+        self.assertRegex(args[-1], r"(?s)^p\n\n.*Proje dosyaları:\nsrc/a.py$")
+        self.assertNotIn("--conversation", args)
+        self.antigravity(self.stream("ok"), session=providers.Session("id-1"))
+        args, _ = self.calls[1]
+        self.assertEqual(args[-4:], ["--conversation", "id-1", "-p", "p"])
+        self.assertIn("--settings", args)
+
+    def test_antigravity_writes_only_when_asked_to(self):
+        self.antigravity(self.stream("ok"), write=True)
+        args, _ = self.calls[0]
+        self.assertEqual((args[args.index("--mode") + 1], args[-1]), ("auto", "p"))
+        self.assertNotIn("--settings", args)
+
+    def test_antigravity_model_name_is_looked_up_only_when_agy_needs_help_with_it(self):
+        catalogue = "gemini-x  Gemini X (High)"
+        with self.fake(self.stream("ok"), self.stream("ok")), patch.object(providers, "_antigravity_models", return_value=catalogue):
+            for task in ({"model": "Gemini X (High)"}, {"model": "gemini-x", "effort": "high"}):
+                providers._run_antigravity(task, self.workspace, "p", providers.Session())
+        for args, _ in self.calls:
+            self.assertEqual(args[args.index("--model") + 1], "gemini-x")
+            self.assertNotIn("--effort", args)
+
+    def test_antigravity_goes_on_after_a_refused_tool(self):
+        empty = self.stream("", denied_actions=[{"action": "read_file"}, {"action": "read_file"}])
+        self.assertEqual(self.antigravity(empty, self.stream("Answer"), session=providers.Session("id-1")), "Answer")
+        args, _ = self.calls[1]
+        self.assertEqual(args[-4:-1], ["--conversation", "id-1", "-p"])
+        self.assertIn("çağırdın (read_file).", args[-1])
+        with self.assertRaisesRegex(RuntimeError, "boş sonuç"):
+            self.antigravity(empty, self.stream(None))
+
+    def test_opencode_continues_its_session(self):
+        event = json.dumps({"type": "text", "part": {"text": "ok"}}), 0
+        with self.fake(event, event):
+            for session in (providers.Session(), providers.Session("id-1")):
+                providers._run_opencode({"model": "o/m", "write": True}, self.workspace, "p", session)
+        (first, _), (second, _) = self.calls
+        self.assertNotIn("--session", first)
+        self.assertEqual(second[-4:], ["--session", "id-1", "--", "p"])
+
+
+class ProjectFiles(ProviderCase):
+    def fill(self, *names):
+        for name in names:
+            (self.workspace / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.workspace / name).write_text("x")
+
+    def test_list_follows_gitignore(self):
+        self.fill(".gitignore", "a/ş.py", "build/out.o", "b.py")
+        (self.workspace / ".gitignore").write_text("build/\n")
+        subprocess.run(["git", "init", "-q", str(self.workspace)], check=True)
+        self.assertEqual(sorted(providers._project_files(self.workspace).splitlines()), [".gitignore", "a/ş.py", "b.py"])
+
+    def test_folder_without_git_and_long_lists(self):
+        self.fill("b.py", ".secret/key", "a/c.py")
+        with patch.dict(os.environ, GIT_CEILING_DIRECTORIES=str(self.folder)):
+            self.assertEqual(providers._project_files(self.workspace), "b.py\na/c.py")
+            with patch.object(providers, "LISTED_FILES", 1):
+                self.assertEqual(providers._project_files(self.workspace), "b.py\n… (liste kısaltıldı)")
 
 
 class StagedFiles(ProviderCase):

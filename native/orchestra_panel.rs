@@ -9,10 +9,15 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 
+#[path = "orchestra_panel_chief.rs"]
+mod orchestra_panel_chief;
 #[path = "orchestra_panel_guides.rs"]
 mod orchestra_panel_guides;
 #[path = "orchestra_panel_sets.rs"]
 mod orchestra_panel_sets;
+pub(crate) use orchestra_panel_chief::start_with_chief;
+#[cfg(test)]
+pub(crate) use orchestra_panel_chief::started_with;
 pub(crate) use orchestra_panel_sets::BenchmarkSetKind;
 #[cfg(test)]
 pub(crate) use orchestra_panel_sets::{ACTIVE_SET_FILE, load_benchmark_store, sets_picker};
@@ -20,7 +25,7 @@ use orchestra_panel_sets::{ActiveSetSnapshot, DraftSource};
 
 pub(crate) const ORCHESTRA_PANEL_VIEW_ID: &str = "orchestra-panel";
 const ORCHESTRA_PANEL_SUBTITLE: &str =
-    "Rollere model ve efor ata; Kaydet ile sonraki isteklerde yönlendirme olarak kullan.";
+    "Chief seninle konuşur ve işi yönetir, diğer roller onun alt ajanlarıdır.";
 
 /// Outcome of the Orkestra panel, routed back to the chat widget through the app event loop.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -81,6 +86,11 @@ impl Role {
             Self::Research => "Research",
             Self::ImageGeneration => "Image Generation",
         }
+    }
+
+    /// The name in the saved files and in commands.
+    fn key(self) -> String {
+        self.label().to_lowercase().replace(' ', "_")
     }
 }
 
@@ -149,19 +159,20 @@ const LOADING_VIEW_ID: &str = "orchestra-loading";
 const PROFILE: &str = "orchestra-role-models.json";
 const PAUSED_MARKER: &str = "orchestra-paused";
 
-/// Chats whose history already carries role assignments. Kept outside `ChatWidget` because
-/// Codex builds a new widget whenever the user switches chats.
-static CHATS_WITH_ROLES: LazyLock<Mutex<HashSet<ThreadId>>> = LazyLock::new(Mutex::default);
-
-fn model_catalog(provider: Provider) -> Result<Vec<CatalogModel>, String> {
+/// The folder of the Orkestra installation that this program belongs to.
+fn installation() -> Result<std::path::PathBuf, String> {
     let exe = std::env::current_exe()
         .and_then(std::fs::canonicalize)
         .map_err(|e| e.to_string())?;
-    let root = exe
-        .ancestors()
+    exe.ancestors()
         .nth(3)
         .filter(|_| exe.ends_with(".orkestra/native/codex"))
-        .ok_or_else(|| "Orkestra kurulum dizini bulunamadı.".to_string())?;
+        .map(std::path::Path::to_path_buf)
+        .ok_or_else(|| "Orkestra kurulum dizini bulunamadı.".to_string())
+}
+
+fn model_catalog(provider: Provider) -> Result<Vec<CatalogModel>, String> {
+    let root = installation()?;
     let output = std::process::Command::new(root.join("orkestra"))
         .args(["models", provider.slug(), "--json"])
         .output()
@@ -294,6 +305,7 @@ impl ChatWidget {
 
     /// Pause Orchestra when the user explicitly selects a single model via `/model`.
     pub(crate) fn pause_orchestra_for_model_selection(&mut self) {
+        self.leave_orchestra_chief();
         let has_roles = self
             .read_orchestra_roles()
             .ok()
@@ -342,74 +354,6 @@ impl ChatWidget {
                             .resets_at_unix
                             .is_none_or(|reset| reset > now.timestamp())
                 })
-    }
-
-    /// Tell the model about the roles. The text goes in front of Codex's request delimiter, so
-    /// the chat title, a resumed chat and editing an earlier prompt show only the user's words.
-    pub(super) fn add_orchestra_context(&self, text: &str, items: &mut Vec<UserInput>) {
-        let text = text.trim_start();
-        if text.is_empty()
-            || text.starts_with(['!', '/'])
-            || text.split_whitespace().any(|word| word == "$orchestra")
-            || items
-                .iter()
-                .any(|item| matches!(item, UserInput::Skill { name, .. } if name == "orchestra"))
-        {
-            return;
-        }
-        let Ok(assignments) = self.read_orchestra_roles() else {
-            return;
-        };
-        if assignments.is_empty() || self.is_orchestra_paused() {
-            // Earlier prompts in this chat may still carry role assignments, so silence is not
-            // enough to stop the model from following them.
-            let reason = if !assignments.is_empty() {
-                "Orkestra duraklatıldı: kullanıcı /model ile tek bir model seçti."
-            } else if self.thread_id().is_some_and(|id| {
-                CHATS_WITH_ROLES
-                    .lock()
-                    .is_ok_and(|chats| chats.contains(&id))
-            }) {
-                "Orkestra kapatıldı: kayıtlı rol ataması kalmadı."
-            } else {
-                return;
-            };
-            let context = format!(
-                "{reason} Bu sohbetteki önceki Orkestra rol atamaları artık geçerli değil. İşi \
-                 Chief'e, başka bir sağlayıcıya veya başka bir modele devretme; seçili modelle \
-                 yap. Alt ajan gerekirse o da seçili modeli kullansın."
-            );
-            crate::user_prompt::apply_prompt_context_to_user_input(&context, items);
-            return;
-        }
-        let chief = if assignments.contains_key(&Role::Chief) {
-            "\nChief tüm ajanların üstündeki kıdemli mühendistir. İş devretmeden önce atanan Chief'e hedefi, kapsamı ve rolleri ilet. Görev dağılımını, bağımlılıkları ve kabul ölçütlerini Chief belirlesin. Her ajanın çıktısını ve kanıtlarını bağımlı işe veya teslime geçmeden Chief'e denetlet. Eksikleri ilgili ajana yönlendir ve yeniden denetlet. Chief erişilemezse veya onay vermezse engeli bildir. Kullanıcı talimatlarını ve izinleri koru."
-        } else {
-            ""
-        };
-        let Ok(roles) = serde_json::to_string(&assignments) else {
-            return;
-        };
-        let quota_guidance = if self.orchestra_prefers_antigravity() {
-            "\nCodex’in 5 saatlik kotası düşük. Ataması olmayan ve yerel araç veya çalışma dizini \
-             gerektirmeyen inceleme görevlerinde uygun bir Antigravity modeli tercih et."
-        } else {
-            ""
-        };
-        let context = format!(
-            "Orkestra rol atamaları (yalnızca yönlendirme): {roles}\n\
-             Alt görevleri devrederken ilgili sağlayıcı, model ve eforu kullan. Bu seçimler kendi \
-             başına Orkestra planı veya iş akışı başlatmaz. Antigravity execution görevleri \
-             yalnızca görevde write=true veya doğrudan devretmede --write ile açıkça yetki \
-             verildiyse workspace içinde değişiklik yapabilir; diğer Antigravity işleri read-only \
-             çalışır. Research için kaynak erişimi, Image Generation için görsel üretme aracı \
-             gerekir. Computer Use için gerçek arayüz aracı gerekir. Aynı ekranı sırayla kullan, \
-             sonucu ekrandan doğrula. Araç yoksa engeli bildir.{chief}{quota_guidance}"
-        );
-        crate::user_prompt::apply_prompt_context_to_user_input(&context, items);
-        if let (Some(id), Ok(mut chats)) = (self.thread_id(), CHATS_WITH_ROLES.lock()) {
-            chats.insert(id);
-        }
     }
 
     fn save_orchestra_draft(&self, draft: &RoleDraft) -> std::io::Result<()> {
@@ -736,7 +680,8 @@ impl ChatWidget {
                             }
                         }
                     };
-                    self.add_info_message(message, None);
+                    let lead = self.follow_saved_orchestra_roles(&draft.roles);
+                    self.add_info_message(message, lead);
                     self.handle_orchestra_panel_event(OrchestraPanelEvent::Cancel {
                         request: draft.request,
                     });

@@ -1,11 +1,11 @@
 ---
 name: codex-delegation
-description: Use when running in Antigravity (agy) and the user or an active Orchestra assignment asks to consult Codex, delegate a scoped analysis, debugging, testing, or implementation task to a specific Codex model through codex exec.
+description: Use when running in Antigravity (agy) and the user asks to consult Codex or delegate a single scoped analysis, debugging, testing, or implementation task to a specific Codex model through codex exec. Not for the roles of an active Orchestra, which `orkestra agent` reaches.
 ---
 
 # Delegate tasks to Codex
 
-Use the official Codex CLI (`codex exec`) as a scoped subagent from Antigravity. An explicit Codex request, invocation of this skill, or an active Orchestra role assignment targeting `codex` authorizes the stated delegation within the supplied scope. Keep account credentials in Codex's native sign-in flow.
+Use the official Codex CLI (`codex exec`) as a scoped subagent from Antigravity. An explicit Codex request or invocation of this skill authorizes the stated delegation within the supplied scope. For a role of an active Orchestra run `orkestra agent ROLE 'message'` instead: it keeps one session per role. Keep account credentials in Codex's native sign-in flow.
 
 1. Define the scoped task, workspace path, access mode (`read-only` for analysis, review, or diagnosis; `workspace-write` only when file edits or write-capable test runs are explicitly authorized), and expected output format. Exclude secrets and unrelated data.
 2. Locate `codex` on `PATH`. When a specific model is requested, pass `--model "<codex_model_slug>"`. When a reasoning effort is requested, pass `-c 'model_reasoning_effort="<effort>"'`. If the user leaves the model open, omit `--model` to use Codex's default. To inspect available models, use the Orchestra checkout's `orkestra models codex`.

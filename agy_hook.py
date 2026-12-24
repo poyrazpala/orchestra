@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Pause Orchestra in Antigravity when the user picks a single model with /model.
+"""Put the Chief in charge of an Antigravity chat, and pause Orchestra when the user picks a model with /model.
 
 Antigravity starts this file before every model call, after `orkestra hook install` has registered
 it. It reads a JSON description of the call from stdin and answers on stdout, where it can add a
 message to the chat. An error must never hold up the user's work, so it ends in an empty answer.
+It runs isolated and cannot import its neighbours; what they share with it is defined here.
 """
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -26,20 +28,87 @@ NOTE = (
     "yazana kadar böyle devam et. Yanıtına tek cümleyle başla: Orkestra duraklatıldı, tekrar açmak için "
     "/orchestra yaz. İstenen yanıt biçimi buna yer bırakmıyorsa bu cümleyi yazma."
 )
+CHIEF_TAG = "[ORKESTRA_CHIEF]"
+# Antigravity sums up a long chat, so the model gets the whole text again after this many bytes.
+MEMORY = 300_000
+CHIEF = """Orkestra açık ve bu sohbetin Chief'i sensin: kullanıcıyla sen konuşursun, işi kıdemli mühendis gibi \
+baştan sona sen yönetirsin. Alt ajanların (modellerini kullanıcı seçti):
+{agents}
+{rules}
+- Bir role iş vermek için şu komutu çalıştır: {command} agent ROL 'mesaj'
+  {outside} Dosya değiştirecek, komut veya test çalıştıracak ya da görsel üretecek işte --write, rolün önceki işiyle \
+ilgisi olmayan yeni işte --new ekle. Mesajda ' yerine ’ yaz. İş dakikalar sürebilir: komut bitene kadar bekle ve aynı \
+mesajı ikinci kez gönderme. Bu roller için invoke_subagent kullanma."""
+MESSENGER = """Orkestra açık ve bu sohbetin Chief'i ayrı bir oturumda çalışıyor: {chief}. Sen yalnızca aracısın. \
+Kullanıcının mesajı iletilmek üzere kaydedildi. Şu komut onu Chief'e iletir ve yanıtını yazar:
+{command} chief
+- {outside}
+- İstek dosya değişikliği, komut veya test gerektiriyorsa --write ekle. Chief bu sohbeti görmez: mesajda görsel ya da \
+ek varsa veya daha önce burada başka bir iş konuşulduysa gerekenleri --note 'açıklama' ile anlat.
+- Chief alt ajanlarını da çalıştırdığı için yanıt dakikalar sürebilir. Komut bitene kadar bekle, ikinci kez başlatma.
+- Komutun yazdığı yanıtı kullanıcıya olduğu gibi göster: kısaltma, değiştirme, yorum ekleme. [orkestra] ile \
+başlayan durum satırlarını gösterme. Hata çıkarsa hatayı göster. İşi kendin yapma.
+- Kullanıcının sonraki her mesajında da böyle yap."""
+# Its sandbox lets no provider through, and a first try inside it would cost a model call.
+OUTSIDE = "Komutu tek başına ve sandbox dışında çalıştır (BypassSandbox true)."
+NEXT_MESSAGE = "Bu mesaj da kaydedildi. Chief'e ilet ve yanıtını olduğu gibi göster: {command} chief"
+
+
+def orkestra_home():
+    return Path(os.environ.get("ORKESTRA_HOME") or (Path.home() / ".orkestra")).expanduser()
 
 
 def profile_path():
-    home = Path(os.environ.get("ORKESTRA_HOME") or (Path.home() / ".orkestra")).expanduser()
-    return home / "agy-orchestra.json"
+    return orkestra_home() / "agy-orchestra.json"
+
+
+def chat_folder(host, chat):
+    """Where a chat keeps the sessions of its agents and the user's message for a Chief on another tool."""
+    if not re.fullmatch(r"[\w-]+", chat):
+        raise ValueError("Sohbet kimliği geçersiz.")
+    return orkestra_home() / "chats" / host / chat
+
+
+def chief_rules():
+    """How a Chief works. The Codex panel is built with the same file."""
+    return (Path(__file__).resolve().parent / "native/orchestra_chief_rules.md").read_text(encoding="utf-8").strip()
+
+
+def agent_name(selection):
+    effort = selection.get("effort")
+    return f"{selection['provider']} {selection['model']}" + (f", efor {effort}" if effort else "")
+
+
+def roster(roles):
+    """The Chief's agents, one per line."""
+    lines = [f"- {role}: {agent_name(selection)}" for role, selection in roles.items() if role not in ("chief", "chef")]
+    return "\n".join(lines) or "- (rol atanmadı, işi kendin yap)"
 
 
 def selected_model():
     """The model that /model saved last, or None."""
     try:
-        settings = json.loads((Path.home() / ".gemini/antigravity-cli/settings.json").read_text(encoding="utf-8"))
-        return settings["model"] or None
+        return read_settings()["model"] or None
     except (OSError, ValueError, KeyError, TypeError):
         return None
+
+
+def read_settings():
+    return json.loads((Path.home() / ".gemini/antigravity-cli/settings.json").read_text(encoding="utf-8"))
+
+
+def chat_runs(chief):
+    """Does this chat already run the Chief's model? The profile has its id, the settings have its label."""
+    label = selected_model() or ""
+    if "orchestrator" in chief["model"]:
+        return label == f"Orchestrator ({'Neon' if chief['model'].endswith('-neon') else 'Carbon'})"
+    if label.startswith("Orchestrator"):
+        label = read_settings()["orchestrator"]["planner"]  # It leads, a second model carries out its plan.
+    names = [re.findall(r"[a-z]+|\d+", name.lower()) for name in (f"{chief['model']} {chief.get('effort', '')}", label)]
+    words, versions = zip(*(({part for part in name if part.isalpha()}, [part for part in name if part.isdigit()])
+                            for name in names))
+    # `gemini-4-neon-high` is shown as `Gemini Neon (High)`, without its version.
+    return words[0] == words[1] and (versions[0] == versions[1] or not all(versions))
 
 
 def write_json(path, data):
@@ -56,17 +125,41 @@ def write_json(path, data):
 
 
 def newest_message(transcript):
-    """The user's newest message together with the notes that Antigravity added below it."""
+    """The user's message that the model has not seen yet, with the notes that Antigravity added below it.
+
+    There is none when a turn goes on or when the end of a background command starts the model again.
+    """
     for line in reversed(transcript.splitlines()):
-        if b"USER_INPUT" not in line:
-            continue
         try:
             row = json.loads(line)
         except ValueError:
             continue
+        if row.get("source") == "MODEL":
+            break
         if row.get("type") == "USER_INPUT":
             return str(row.get("content"))
     return ""
+
+
+def lead(roles, event, transcript, request):
+    """Tell the chat once that it is the Chief, or have it pass every message on to the Chief's own session."""
+    chief = roles.get("chief") or roles.get("chef")
+    command = shlex.quote(str(Path(__file__).resolve().parent / "orkestra"))
+    here = not chief or (chief["provider"] == "antigravity" and chat_runs(chief))
+    if here:
+        text = CHIEF.format(agents=roster(roles), rules=chief_rules(), command=command, outside=OUTSIDE)
+    else:
+        text = MESSENGER.format(chief=agent_name(chief), command=command, outside=OUTSIDE)
+        folder = chat_folder("antigravity", event["conversationId"])
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with (folder / "messages.jsonl").open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(request) + "\n")
+    # The number changes with the roles, so a chat that knows older ones gets the text again.
+    tag = f"{CHIEF_TAG} {hashlib.sha256(text.encode()).hexdigest()[:8]}"
+    told = transcript.rfind(tag.encode())
+    if told > max(transcript.rfind(NOTE_TAG.encode()), len(transcript) - MEMORY):
+        return None if here else f"{CHIEF_TAG} {NEXT_MESSAGE.format(command=command)}"
+    return f"{tag} {text}"
 
 
 def answer(event):
@@ -76,21 +169,26 @@ def answer(event):
     profile = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(profile["roles"], dict) or not profile["roles"]:
         return {}
-    first_call = event["invocationNum"] == 0
-    transcript = Path(event["transcriptPath"]).read_bytes() if first_call else b""
+    transcript = Path(event["transcriptPath"]).read_bytes()
     request, _, notes = newest_message(transcript).rpartition("</USER_REQUEST>")
+    request = request.removeprefix("<USER_REQUEST>").strip()
+    note = NOTE
     if profile["active"]:
         # The settings also show a choice made before the first message or during a turn.
         before, now = profile.get("model_when_activated"), selected_model()
-        if not SWITCH.search(notes) and (not before or not now or before == now):
+        if SWITCH.search(notes) or (before and now and before != now):
+            write_json(path, {**profile, "active": False, "paused_by": "model"})
+        elif not request or request.startswith("/orchestra"):
             return {}
-        write_json(path, {**profile, "active": False, "paused_by": "model"})
+        else:
+            note = lead(profile["roles"], event, transcript, request)
     else:
-        # A chat that has run `orkestra roles` still carries the roles from before the pause.
-        told = transcript.rfind(b"orkestra roles") <= transcript.rfind(NOTE_TAG.encode())
+        # A chat that got the roles still carries them from before the pause.
+        roles = max(transcript.rfind(b"orkestra roles"), transcript.rfind(CHIEF_TAG.encode()))
+        told = roles <= transcript.rfind(NOTE_TAG.encode()) or event["invocationNum"] > 0
         if profile["paused_by"] != "model" or told or "/orchestra" in request:
             return {}
-    return {"injectSteps": [{"systemMessage": {"systemMessage": NOTE}}]}
+    return {"injectSteps": [{"systemMessage": {"systemMessage": note}}]} if note else {}
 
 
 def hooks_path():

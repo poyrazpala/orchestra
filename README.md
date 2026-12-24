@@ -1,6 +1,6 @@
 # Orchestra
 
-Create a task plan from the terminal, assign a provider and model to each role or subtask, and collect the results in one place. Tasks run across **Codex CLI**, **Antigravity (`agy`)**, and **OpenCode (`opencode`)**.
+Let one model lead and give the rest of the work to others. You talk to the **Chief**, which directs up to seven subagents on **Codex CLI**, **Antigravity (`agy`)**, and **OpenCode (`opencode`)**, checks their results, and sends corrections back. You choose the model of every role. Orchestra can also run a written task plan from the terminal and collect the results in one place.
 
 ## Quick Start
 
@@ -27,7 +27,7 @@ Clone the repository and run the commands below from the repository root (Python
 
 ## Native `/orchestra` Command in Codex
 
-Build the patched local Codex CLI to get a native `/orchestra` TUI panel. On macOS this requires Git, npm, `rustup`, Xcode Command Line Tools, and internet access. The updater checks the official Codex CLI `latest` release, builds it with the Orchestra patch, and installs the verified binary under `.orkestra/native/codex`. Temporary upstream `source*` checkouts and Cargo `target/` build directories are removed automatically after the verified binary is installed (set `ORKESTRA_KEEP_BUILD_CACHE=1` to keep them during local development).
+Build the patched local Codex CLI to get a native `/orchestra` TUI panel. On macOS this requires Git, npm, `rustup`, Xcode Command Line Tools, and internet access. The updater checks the official Codex CLI `latest` release, builds it with the Orchestra patch, and installs the verified binary under `.orkestra/native/codex`. Next to it goes the official `codex-code-mode-host` of the same release, a download of about 20 MB without which newer models cannot run commands. Temporary upstream `source*` checkouts and Cargo `target/` build directories are removed automatically after the verified binary is installed (set `ORKESTRA_KEEP_BUILD_CACHE=1` to keep them during local development).
 
 ```sh
 ./codex-orchestra --update
@@ -37,6 +37,31 @@ Build the patched local Codex CLI to get a native `/orchestra` TUI panel. On mac
 Interactive launches check for updates in the background once every 24 hours or sooner if the official CLI on `PATH` was updated. Run `./codex-orchestra --update` to check immediately or retry a failed build. The next launch uses the updated binary after the build succeeds. Build errors are recorded in `.orkestra/native/update.log` for background checks. If a release changes the TUI source layout, follow `AGENTS.md` to update the patch while the existing binary stays available.
 
 Type `/orchestra` and press Enter inside Codex to open the role-model panel. From top to bottom, the eight roles are **Chief** (saved under the `chief` JSON key), **Reasoning**, **Execution**, **Debugging**, **Testing**, **Research**, **Image Generation**, and **Computer Use**, followed by **Kaydet** and **Kayıtlı model setleri**. The provider picker shows static role-aware model suggestions, and **Kayıtlı model setleri** lets you preview and activate saved benchmark sets or switch back to **Manuel**. Navigate with arrow keys, press Enter to select, and Esc to close. Rust panel sources live in `native/`. `./codex-orchestra` opens the Orchestra directory by default. Pass `-C DIR` to open another project.
+
+### The Chief and Its Subagents
+
+The Chief works like a senior engineer. It answers you, does small jobs itself, gives larger ones to the matching role, judges each result by its evidence, and sends corrections to the same agent. Where it runs decides what your open chat does:
+
+| Chief | Your open chat |
+| --- | --- |
+| On the tool you are using | Is the Chief. In Codex the chat switches to the Chief's model and effort, and roles on Codex become native subagents of the chat. |
+| On the other tool, such as a Gemini Chief in a Codex chat | Passes each of your messages on to the Chief's own session and shows its answer unchanged. The Chief directs all agents from there. |
+| Not assigned | Leads with its own model. |
+
+Every role keeps **one session per chat**. A follow-up or a correction continues it, so no agent has to read the project again and you do not pay for a new start each time. The chat gets its instructions once, out of sight, and again only after the roles change or a long chat was summed up. Chat titles, resumed chats, and earlier prompts that you edit show only your own words.
+
+Two commands carry the messages. The models run them inside a Codex or Antigravity chat, which also identifies the sessions:
+
+```sh
+./orkestra agent testing 'Run the unit tests and report the failures' --write
+./orkestra chief --write
+```
+
+- `agent` gives a role a message. The agent may change files and run commands only with `--write`. `--new` starts a fresh session for unrelated work.
+- `chief` takes your latest message to a Chief on the other tool, runs the agents it asks for, and prints its answer.
+- Codex asks for your approval the first time, because the providers can only be reached from outside its sandbox. You can allow each command permanently in that dialog.
+- Esc stops these commands and every agent they started. Their sessions stay open, so your next message continues the work. Native Codex subagents keep working after Esc, as they do without Orchestra. In Antigravity a command that runs longer than ten seconds becomes a background task, which you stop with `/tasks`.
+- The sessions are recorded under `~/.orkestra/chats/` and forgotten after 30 days without use.
 
 ### Persistent Role Models & Provider Scope
 
@@ -48,13 +73,13 @@ Choose a role, then pick a provider, model, and effort level. Model catalogs are
 | **Antigravity CLI** (`agy`) | `agy -p` | All roles | Read-only tasks use isolated plan mode. Explicit write tasks use auto mode inside the workspace sandbox. |
 | **OpenCode CLI** (`opencode`) | `opencode run --standalone` | `execution` only | Lists models from `opencode models` with no effort prompt. Write tasks use `--auto`; other tasks run under an agent that can only read. |
 
-Selecting **Kaydet** (Save) persists your role assignments to Codex user settings and applies them to future sessions. They travel with every prompt out of sight: chat titles, resumed chats, and earlier prompts that you edit show only your own words. To clear a role, open it, choose **Atamayı kaldır**, and save. Any explicit model specified in a prompt overrides the saved role assignment.
+Selecting **Kaydet** (Save) persists your role assignments to Codex user settings, hands the open chat over to the Chief, and applies to future sessions, which start with the Chief's model. To clear a role, open it, choose **Atamayı kaldır**, and save. Any explicit model specified in a prompt overrides the saved role assignment. Codex started with `--model` keeps that model until you save roles again.
 
 **Chief** (`chief`) and **Computer Use** are optional roles supported on both **Codex** and **Antigravity** (including Gemini models).
 
 Antigravity supports all eight roles. Execution tasks can use it for workspace edits when the plan explicitly sets `"write": true`. Those tasks run in Antigravity `auto` mode with the terminal sandbox enabled: workspace edits are allowed and safe commands run in the sandbox; operations outside that policy can still require approval. Tasks without `write: true` remain read-only, use plan mode, and receive only the files listed in `files`, staged in a temporary directory. They cannot run commands or read your home folder. A write task cannot also use `files`. Image generation through `orkestra run` needs a task with `"write": true`, because plan mode only describes the image.
 
-- In a conversation, an assigned Chief supervises all agents as the senior engineer. Chief assigns tasks, defines dependencies and acceptance criteria, reviews every result and its evidence before dependent work or delivery, and sends results back for correction when needed. User instructions and permissions take precedence over Chief decisions.
+- User instructions and permissions take precedence over Chief decisions.
 - Computer Use requires access to an interactive UI tool. Work on the same screen runs sequentially, and the agent verifies the result in the interface.
 
 ### Auto-Pause on `/model`
@@ -62,7 +87,7 @@ Antigravity supports all eight roles. Execution tasks can use it for workspace e
 On both Codex and Antigravity (`agy`), switching to a single model with `/model` after enabling Orchestra automatically pauses Orchestra so subsequent turns run purely on that selected model. Your saved roles stay, and chats that already received them are told to stop applying them:
 
 - **In Codex:** `/model` pauses Orchestra. Open `/orchestra` and save again to resume. `/persistent` and `/goal` keep the current model and do not pause.
-- **In Antigravity (`agy`):** `agy` uses an independent profile (`~/.orkestra/agy-orchestra.json`) that is off by default. Install the hook once; it checks your model choice before every model call and pauses the profile until you invoke `/orchestra` again. A single prompt on another model (`/model MODEL PROMPT`) counts as a choice too:
+- **In Antigravity (`agy`):** `agy` uses an independent profile (`~/.orkestra/agy-orchestra.json`) that is off by default. Install the hook once; it puts the Chief in charge of the chat, checks your model choice before every model call, and pauses the profile until you invoke `/orchestra` again. A single prompt on another model (`/model MODEL PROMPT`) counts as a choice too:
 
 ```sh
 ./orkestra hook install   # adds one entry to ~/.gemini/config/hooks.json and keeps your other hooks
@@ -102,7 +127,9 @@ The default checkpoint is `$ORKESTRA_HOME/benchmark-matrix-checkpoint.json` (def
 
 ## Bidirectional Orchestra from Antigravity (`agy`)
 
-Antigravity sessions keep an independent Orchestra profile separate from Codex. Typing `/orchestra` in Antigravity (`agy`) displays the live 8-role assignments Markdown table and status directly in chat so roles can be viewed and updated conversationally without Codex's TUI panel. To enable Orchestra and cross-provider delegation from both Codex and Antigravity (Antigravity delegation from Codex, Codex delegation from Antigravity, and OpenCode delegation from both), symlink the bundled skills into `~/.agents/skills`:
+Antigravity sessions keep an independent Orchestra profile separate from Codex. Typing `/orchestra` in Antigravity (`agy`) displays the live 8-role assignments Markdown table and status directly in chat so roles can be viewed and updated conversationally without Codex's TUI panel. After `./orkestra hook install`, a chat that runs the Chief's model is the Chief; select that model with `/model` before you activate the roles. A chat on any other model passes your messages on to the Chief's own session.
+
+To use `/orchestra` in Antigravity and the delegation skills in both tools, symlink the bundled skills into `~/.agents/skills`:
 
 ```sh
 mkdir -p "$HOME/.agents/skills"
@@ -130,12 +157,12 @@ Manage Antigravity's independent role profile from the terminal with `orkestra r
 
 All four bundled skills live under `.agents/skills/`:
 
-- `orchestra` (`.agents/skills/orchestra/SKILL.md`) applies provider, model, and effort assignments across roles.
-- `antigravity-delegation` (`.agents/skills/antigravity-delegation/SKILL.md`) delegates scoped Antigravity tasks through `.agents/skills/antigravity-delegation/scripts/delegate.sh`; `--write` enables explicitly authorized workspace edits, while the default remains isolated and read-only.
-- `codex-delegation` (`.agents/skills/codex-delegation/SKILL.md`) delegates scoped work to Codex from Antigravity.
-- `opencode-delegation` (`.agents/skills/opencode-delegation/SKILL.md`) delegates implementation work to OpenCode.
+- `orchestra` (`.agents/skills/orchestra/SKILL.md`) explains the Chief and its subagents and manages the role assignments.
+- `antigravity-delegation` (`.agents/skills/antigravity-delegation/SKILL.md`) delegates a single scoped Antigravity task through `.agents/skills/antigravity-delegation/scripts/delegate.sh`; `--write` enables explicitly authorized workspace edits, while the default remains isolated and read-only.
+- `codex-delegation` (`.agents/skills/codex-delegation/SKILL.md`) delegates a single scoped task to Codex from Antigravity.
+- `opencode-delegation` (`.agents/skills/opencode-delegation/SKILL.md`) delegates a single implementation task to OpenCode.
 
-In Codex, select `orchestra` from `/skills` or write `$orchestra ...` to apply task-specific overrides. Use `/orchestra` to save persistent role models. The delegation skills can also be invoked directly: `$antigravity-delegation ...` runs the standalone `scripts/delegate.sh` runner. By default it stages only explicitly listed workspace-relative `--file` inputs in an isolated temporary working directory. For an explicitly authorized edit, pass `--write`; do not combine it with `--file`. Follow up on a task with `--conversation <conversation_id>` to resume the same Antigravity session.
+In Codex, select `orchestra` from `/skills` or write `$orchestra ...` to apply task-specific overrides. Use `/orchestra` to save persistent role models. The delegation skills are for one-off tasks outside the roles, since every call starts a new session. They can be invoked directly: `$antigravity-delegation ...` runs the standalone `scripts/delegate.sh` runner. By default it stages only explicitly listed workspace-relative `--file` inputs in an isolated temporary working directory. For an explicitly authorized edit, pass `--write`; do not combine it with `--file`. Follow up on a task with `--conversation <conversation_id>` to resume the same Antigravity session.
 
 ## Using `/orchestra` in Any Project
 

@@ -65,7 +65,7 @@ class PackageLayout(unittest.TestCase):
 
     def test_every_panel_source_reaches_the_build(self):
         sources = {path.name for path in runpy.run_path(str(ROOT / "codex-orchestra"))["NEW_FILES"].values()}
-        self.assertEqual(sources, {path.name for path in (ROOT / "native").glob("*.rs")})
+        self.assertEqual(sources, {path.name for path in (ROOT / "native").iterdir() if path.suffix in (".rs", ".md")})
 
     def test_role_names_are_the_same_in_every_part(self):
         profile = subprocess.run([sys.executable, ROOT / "orkestra", "roles", "show"], capture_output=True, text=True).stdout

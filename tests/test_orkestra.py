@@ -35,7 +35,12 @@ if pathlib.Path(sys.argv[0]).name == "codex":
         fixture = pathlib.Path("planner-result")
         output = fixture.read_text() if fixture.exists() else json.dumps({"tasks": [{"id": "incele", "prompt": "Dosyaları incele"}]})
     elif model == "supervisor":
+        with open("reviews", "a") as log:
+            print(json.dumps([args[args.index("resume") + 1] if "resume" in args else None, prompt]), file=log)
+        print(json.dumps({"type": "thread.started", "thread_id": "codex-chief"}))
         output = os.environ["TEST_REVIEW"]
+        if output == "crash":
+            sys.exit(1)
     elif model == "ui":
         assert "--json" in args
         print(json.dumps({"type": "item.completed", "item": {
@@ -62,9 +67,12 @@ else:
     assert "--sandbox" in args
     mode = args[args.index("--mode") + 1]
     prompt = args[args.index("-p") + 1]
-    if "Chief olarak tüm ajanları denetleyen" in prompt:
+    if args[args.index("--output-format") + 1] == "stream-json":
         assert mode == "plan"
-        print(json.dumps({"status": "SUCCESS", "response": os.environ["TEST_REVIEW"]}))
+        with open("reviews", "a") as log:
+            print(json.dumps([args[args.index("--conversation") + 1] if "--conversation" in args else None, prompt]), file=log)
+        print(json.dumps({"event": "init", "conversation_id": "agy-chief"}))
+        print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": os.environ["TEST_REVIEW"]}}))
     elif "UI_OK" in prompt:
         print(json.dumps({"status": "SUCCESS", "response": os.environ.get("TEST_AGY_UI_RESPONSE", "UI tool unavailable")}))
     elif mode == "auto":
@@ -208,6 +216,10 @@ class TerminalFlow(TerminalCase):
         self.assertIn("Chief  codex/supervisor", preview.stdout)
         self.assertFalse((self.workspace / ".orkestra").exists())
 
+    def reviews(self):
+        """The session and the message of every review that the fake Chief has done."""
+        return [json.loads(line) for line in (self.workspace / "reviews").read_text().splitlines()]
+
     def test_chief_approval_releases_dependent_task(self):
         self.supervised_plan()
         self.env["TEST_REVIEW"] = json.dumps({"approved": True, "feedback": "Verified"})
@@ -216,6 +228,26 @@ class TerminalFlow(TerminalCase):
         for task in self.summary()["tasks"].values():
             self.assertTrue(task["review"]["approved"])
             self.assertEqual(task["status"], "success")
+        (first_session, first), (next_session, later) = self.reviews()
+        self.assertEqual((first_session, next_session), (None, "codex-chief"))
+        self.assertIn("Repo incele", first)
+        # The same session has already seen the goal and the first result.
+        self.assertNotIn("Repo incele", later)
+        self.assertNotIn("Inspect", later)
+        self.assertIn("Explain", later)
+        self.assertIn("worker cevap", later)
+
+    def test_review_after_a_failed_one_starts_a_new_session(self):
+        chief, worker = ({"provider": "codex", "model": name} for name in ("supervisor", "worker"))
+        self.role_plan({"chief": chief, "reasoning": worker}, [
+            {"id": name, "role": "reasoning", "prompt": "Inspect"} for name in ("one", "two")
+        ])
+        self.env["TEST_REVIEW"] = "crash"
+        self.assertEqual(self.invoke("run", str(self.plan)).returncode, 1)
+        self.assertEqual([task["status"] for task in self.summary()["tasks"].values()], ["failed", "failed"])
+        for session, message in self.reviews():
+            self.assertIsNone(session)
+            self.assertIn("Repo incele", message)
 
     def test_chief_rejection_blocks_dependent_task(self):
         self.supervised_plan()
@@ -557,6 +589,7 @@ class TerminalFlow(TerminalCase):
         for task in self.summary()["tasks"].values():
             self.assertTrue(task["review"]["approved"])
             self.assertEqual(task["status"], "success")
+        self.assertEqual([session for session, _ in self.reviews()], [None, "agy-chief"])
 
         self.env["TEST_REVIEW"] = json.dumps({"approved": False, "feedback": "Needs fix"})
         existing = set(self.workspace.glob(".orkestra/runs/*/summary.json"))
@@ -714,6 +747,12 @@ os.setpgid(0, 0)
 pathlib.Path(os.environ["TEST_MARK"]).write_text(str(os.getpid()))
 time.sleep(12)
 '''
+
+    def setUp(self):
+        super().setUp()
+        # A shell starts background jobs with Ctrl-C ignored, and the runs below would inherit that.
+        previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+        self.addCleanup(signal.signal, signal.SIGINT, previous)
 
     def start(self, name, prefix=()):
         """Start a run and return it together with the process id of its agent."""

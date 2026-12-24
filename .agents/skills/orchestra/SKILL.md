@@ -5,11 +5,11 @@ description: Use when the user explicitly selects Orchestra to assign providers,
 
 # Orchestra
 
-Apply model assignments to tasks in the current conversation bidirectionally across **Codex**, **Antigravity (`agy`)**, and **OpenCode (`opencode`)** (with OpenCode dedicated to `execution`). Keep the original request and its scope. For a standalone assignment request, report the assignments and stop. For saved assignments attached to a work request, pass them to the session's delegation tools when that work calls for delegation. This skill never creates or previews a plan or launches the Orkestra plan runner.
+Work with the models that the user has assigned to roles across **Codex**, **Antigravity (`agy`)**, and **OpenCode (`opencode`)**. The Chief is the model the user talks to; the other seven roles are its subagents. Keep the original request and its scope. For a standalone assignment request, report the assignments and stop. This skill never creates or previews a plan or launches the Orkestra plan runner.
 
 | Role | Work |
 | --- | --- |
-| `chief` | Optional supervisor for all agents (Codex or Antigravity) |
+| `chief` | Talks to the user, leads the work, and directs the other roles (Codex or Antigravity) |
 | `reasoning` | Analysis, ideation, and evaluating options |
 | `execution` | Implementation, editing, and other hands-on work |
 | `debugging` | Diagnosing bugs and failures |
@@ -18,34 +18,45 @@ Apply model assignments to tasks in the current conversation bidirectionally acr
 | `image_generation` | Creating or editing images with an image-generation tool |
 | `computer_use` | Optional role for work in an interactive interface (Codex or Antigravity) |
 
-## Chief Supervision
+## Chief and Subagents
 
-When assigned, Chief acts as the senior engineer supervising all participating agents. Have Chief assign tasks, determine dependencies, and set acceptance criteria before agents begin. Give Chief each result and its evidence to review before dependent tasks start or the result is delivered. If Chief requests corrections, return the work to the responsible agent and have Chief review the revised result. User instructions and permissions take precedence over Chief decisions.
+While Orchestra is active, the terminal tells the chat who its Chief is, which agents it has, and which command reaches them. In Codex these instructions stand in front of the user's message, in Antigravity they arrive as an `[ORKESTRA_CHIEF]` system message. Follow them. They cover three cases:
+
+- **This chat is the Chief** (the Chief's model runs here, or no Chief is assigned). Lead like a senior engineer: answer the user, do small work yourself, give larger work to the matching role, judge each result by its evidence, and send corrections to the same agent. User instructions and permissions take precedence.
+- **The Chief runs in its own session** (its model belongs to the other tool, or the Antigravity chat runs another model). This chat is only a go-between: run `orkestra chief` for every user message and show the answer unchanged. The Chief directs the agents itself.
+- **No instructions arrived** (Orchestra is paused or off). Work with the chat's own model.
+
+Every role keeps one session per chat, so a follow-up costs no new start:
+
+- `orkestra agent ROLE 'message'` opens the role's session with the first message and continues it with every later one. Add `--write` when the work changes files, runs commands or tests, or creates an image, and `--new` only for work unrelated to the agent's earlier work.
+- In Codex, roles on `codex` are the chat's own subagents: start each one once with `spawn_agent`, using the listed model and effort, then continue it with `followup_task`.
+- `orkestra chief` takes the user's stored messages to the Chief. Add `--write` when the request needs changes or commands, and `--note 'text'` for what the Chief cannot see, such as a picture or earlier work in this chat.
+
+Run both commands outside the sandbox, since they need the network and the provider's sign-in. They can take minutes: wait for the end and do not send the same message twice. Do not use the delegation skills, `codex exec`, `agy -p`, or `opencode run` for assigned roles, because each of those calls starts a new session.
 
 ## Computer Use
 
 Use `computer_use` only when the selected provider session (Codex or Antigravity) has an interactive UI tool. Sequence all work on the same screen and verify the outcome in the interface before reporting completion. Codex CLI plans require a successful call to the `cua_repl` MCP `js` tool and a verified result; Antigravity CLI plans require a verified `UI_OK` result from an interactive UI tool.
 
-## Independent Profiles & Host Routing
+## Independent Profiles
 
-Codex and Antigravity keep **independent** Orchestra profiles so normal sessions on either CLI are never coupled to the other:
+Codex and Antigravity keep **independent** Orchestra profiles, so normal sessions on either tool are never coupled to the other:
 
-- **When running in Codex:** Use the saved Codex role assignments supplied by the terminal (`/orchestra` panel). Keep `codex` roles on Codex; delegate `antigravity` roles through `antigravity-delegation` (`agy -p`), including execution edits when the task explicitly grants workspace write access; delegate `opencode` (`execution`) through `opencode-delegation` (`opencode run`). If the terminal indicates low Codex quota, prefer Antigravity only for compatible unassigned review tasks.
-- **When running in Antigravity (`agy`):** Orchestra is **off by default** and independent from Codex's profile. Manage Antigravity's own profile via the checkout's `orkestra roles` CLI (`show`, `set`, `unset`, `pause`, `resume`, `clear`) resolved from this skill's real path:
-  - Keep `antigravity` roles on Antigravity (direct execution, `invoke_subagent`, or `image-generator` for `image_generation`). For edits, preserve explicit `write` authorization and workspace/sandbox limits.
-  - Delegate `codex` roles through `codex-delegation` (`codex exec`, using `--sandbox read-only` for analysis/review and `--sandbox workspace-write` only when edits or write-capable tests are part of the task).
-  - Delegate `opencode` (`execution`) through `opencode-delegation` (`opencode run --standalone --auto --format json --archived`). OpenCode is restricted to `execution` and does not accept `--effort`.
+- **In Codex:** the `/orchestra` panel saves the roles. Kaydet hands the open chat over to the Chief, and new chats start with the Chief's model.
+- **In Antigravity (`agy`):** Orchestra is **off by default**. Manage its profile with the checkout's `orkestra roles` CLI (`show`, `set`, `unset`, `pause`, `resume`, `clear`), resolved from this skill's real path. The hook that `orkestra hook install` registers puts the Chief in charge from the next message on. The chat itself is the Chief only while it runs the Chief's model, which the user selects with `/model` before activating the roles.
+
+OpenCode is restricted to `execution` and does not accept an effort.
 
 ## Auto-Disable on `/model` (Both Sides)
 
 If the user switches models with `/model` after setting up Orchestra, **Orchestra becomes disabled/paused until the user invokes `/orchestra` again**, so the user can run the entire task on that single selected model:
 
 - **In Codex:** Selecting a model via `/model` automatically pauses Codex's Orchestra until `/orchestra` is opened and saved again.
-- **In Antigravity (`agy`):** The hook that `orkestra hook install` registers pauses the saved profile and adds an `[ORKESTRA_PAUSED]` system message to the chat. If a `<USER_SETTINGS_CHANGE>` notification reports a `Model Selection` change after `/orchestra` was activated in the conversation and no such message follows, run `orkestra roles pause --reason model` yourself. In both cases immediately stop applying Orchestra role assignments and cross-provider delegation, and handle all subsequent turns directly with the selected model until the user explicitly invokes `/orchestra` again.
+- **In Antigravity (`agy`):** The hook that `orkestra hook install` registers pauses the saved profile and adds an `[ORKESTRA_PAUSED]` system message to the chat. If a `<USER_SETTINGS_CHANGE>` notification reports a `Model Selection` change after `/orchestra` was activated in the conversation and no such message follows, run `orkestra roles pause --reason model` yourself. In both cases immediately stop applying Orchestra role assignments and giving work to the agents, and handle all subsequent turns directly with the selected model until the user explicitly invokes `/orchestra` again.
 
 ## Rules & Interaction
 
-Use only the roles relevant to the request. A task-specific selection overrides its saved role selection. Honor the specified provider, exact model, and effort. For unassigned roles, follow the current session's model conventions.
+Use only the roles relevant to the request. A task-specific selection overrides its saved role selection. Honor the specified provider, exact model, and effort. The Chief does the work of unassigned roles itself.
 
 Check that the selected provider has the tools the task requires. Research that needs external sources requires source access, and image generation requires an image-generation tool. If the selected provider, model, effort, or tool is unavailable, report the limitation and keep the recorded assignment.
 

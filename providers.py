@@ -1,5 +1,8 @@
 """Run one task through its explicitly selected provider and model."""
 
+from contextlib import suppress
+from dataclasses import dataclass
+from itertools import islice
 import json
 import os
 from pathlib import Path
@@ -14,10 +17,21 @@ import uuid
 
 CATALOG_TIMEOUT = 30
 TASK_TIMEOUT = 900
+SESSION_TIMEOUT = 3600
 STOP_GRACE = 2
+LISTED_FILES = 200
 
 _running: set[subprocess.Popen] = set()
 _cancelled = False
+# Each tool prints the id in its first JSON line. Text from a model has escaped quotes and cannot match.
+_SESSION_ID = re.compile(r'"(?:thread_id|conversation_id|sessionID)"\s*:\s*"([\w-]+)"')
+
+
+@dataclass
+class Session:
+    """A conversation at a provider. A task that gets one continues it, or opens it and fills in the id."""
+
+    id: str | None = None
 
 
 def _executable(provider: str) -> str:
@@ -54,12 +68,8 @@ def _signal(pid: int, number: int) -> bool:
     return True
 
 
-def _stop(process: subprocess.Popen) -> None:
-    """Stop a tool and every program it has started.
-
-    The `codex` command is a wrapper and OpenCode moves its server to another process group, so
-    stopping only the first process or its group would leave the agent editing files.
-    """
+def _process_tree(root: int) -> list[int]:
+    """A program and everything it has started, also in other process groups."""
     children = {}
     try:
         listing = subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True).stdout
@@ -68,16 +78,37 @@ def _stop(process: subprocess.Popen) -> None:
     for line in listing.splitlines():
         pid, parent = map(int, line.split())
         children.setdefault(parent, []).append(pid)
-    tree = [process.pid]
+    tree = [root]
     for pid in tree:  # Grows while it is read.
         tree.extend(children.get(pid, ()))
+    return tree
+
+
+def _stop(process: subprocess.Popen) -> None:
+    """Stop a tool and every program it has started.
+
+    The `codex` command is a wrapper and OpenCode moves its server to another process group, so
+    stopping only the first process or its group would leave the agent editing files.
+    """
+    tree, known = [], -1
+    while len(tree) > known:  # Freeze them first: a program started after the listing would escape.
+        known = len(tree)
+        tree = _process_tree(process.pid)
+        for pid in tree:
+            _signal(pid, signal.SIGSTOP)
     for number in (signal.SIGTERM, signal.SIGKILL):
         tree = [pid for pid in tree if _signal(pid, number)]
+        for pid in tree:
+            _signal(pid, signal.SIGCONT)
         deadline = time.monotonic() + STOP_GRACE
         while tree and time.monotonic() < deadline:
             time.sleep(0.05)
             process.poll()
             tree = [pid for pid in tree if _signal(pid, 0)]
+
+
+def cancelled() -> bool:
+    return _cancelled
 
 
 def cancel() -> None:
@@ -95,13 +126,16 @@ def _invoke(
     prompt: str | None = None,
     timeout: float = TASK_TIMEOUT,
     env: dict[str, str] | None = None,
+    session: Session | None = None,
 ) -> subprocess.CompletedProcess[str]:
     command = Path(args[0]).name
+    stdout = ""
     try:
         with subprocess.Popen(
             args,
             cwd=cwd,
-            env=env,
+            # Tells the /model hook and `orkestra` that this is not the user's own chat.
+            env={**os.environ, **(env or {}), "ORKESTRA_TASK": "1"},
             stdin=subprocess.DEVNULL if prompt is None else subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -115,9 +149,14 @@ def _invoke(
                 stdout, stderr = process.communicate(prompt, timeout=timeout)
             except BaseException:
                 _stop(process)
+                with suppress(subprocess.TimeoutExpired):
+                    stdout, _ = process.communicate(timeout=1)
                 raise
             finally:
                 _running.discard(process)
+                # Also after a timeout, so that the next message goes on where this one stopped.
+                if session and (found := _SESSION_ID.search(stdout)):
+                    session.id = found[1]
     except subprocess.TimeoutExpired as error:
         raise RuntimeError(f"{command} {timeout} saniye içinde yanıt vermedi.") from error
     except OSError as error:
@@ -129,6 +168,15 @@ def _process_error(result: subprocess.CompletedProcess[str], detail: str = "") -
     command = Path(result.args[0]).name
     details = detail or result.stderr.strip() or result.stdout.strip()
     return RuntimeError(f"{command} çalıştırma hatası ({result.returncode}): {details[-1200:]}")
+
+
+def _json_events(output: str):
+    """The JSON objects in a tool's output, one per line. Other lines are skipped."""
+    for line in output.splitlines():
+        with suppress(ValueError):
+            event = json.loads(line)
+            if isinstance(event, dict):
+                yield event
 
 
 def _codex_catalog() -> tuple[str, list[dict]]:
@@ -322,33 +370,39 @@ def model_options(provider: str) -> list[dict]:
     raise RuntimeError(f"Bilinmeyen sağlayıcı: {provider}")
 
 
-def run_task(task: dict, workspace: Path, prompt: str) -> str:
+def run_task(task: dict, workspace: Path, prompt: str, session: Session | None = None) -> str:
     provider = task["provider"]
     runners = {"codex": _run_codex, "antigravity": _run_antigravity, "opencode": _run_opencode}
     if provider not in runners:
         raise RuntimeError(f"Bilinmeyen sağlayıcı: {provider}")
-    answer = runners[provider](task, workspace, prompt)
+    answer = runners[provider](task, workspace, prompt, session)
     # An answer cut inside an emoji holds half a character, which cannot be written to a file.
     return answer.encode("utf-8", "replace").decode("utf-8")
 
 
+def _session_options(session: Session | None) -> dict:
+    return {"session": session, "timeout": SESSION_TIMEOUT} if session else {}
+
+
+def _codex_error(events: str) -> str:
+    detail = ""
+    for event in _json_events(events):
+        if event.get("type") in ("error", "turn.failed"):
+            detail = _error_detail(event.get("error") or event) or detail
+    return detail
+
+
 def _used_ui(events: str) -> bool:
-    for line in events.splitlines():
-        try:
-            event = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(event, dict) or event.get("type") != "item.completed":
-            continue
+    for event in _json_events(events):
         item = event.get("item")
-        if (isinstance(item, dict) and item.get("type") == "mcp_tool_call"
+        if (event.get("type") == "item.completed" and isinstance(item, dict) and item.get("type") == "mcp_tool_call"
                 and item.get("server") == "cua_repl" and item.get("tool") == "js"
                 and item.get("status") == "completed" and not item.get("error")):
             return True
     return False
 
 
-def _run_codex(task: dict, workspace: Path, prompt: str) -> str:
+def _run_codex(task: dict, workspace: Path, prompt: str, session: Session | None = None) -> str:
     with tempfile.TemporaryDirectory(prefix="orchestra-codex-") as temporary:
         final_message = Path(temporary) / "response.txt"
         sandbox = "workspace-write" if task.get("write", False) else "read-only"
@@ -360,12 +414,14 @@ def _run_codex(task: dict, workspace: Path, prompt: str) -> str:
         ]
         if task.get("effort"):
             args.extend(["-c", f'model_reasoning_effort={json.dumps(task["effort"])}'])
-        computer_use = task.get("role") == "computer_use"
-        if computer_use:
+        computer_use = task.get("role") == "computer_use" and not session
+        if computer_use or session:
             args.append("--json")
-        result = _invoke([*args, "-"], cwd=workspace, prompt=prompt)
+        if session and session.id:
+            args.extend(["resume", session.id])
+        result = _invoke([*args, "-"], cwd=workspace, prompt=prompt, **_session_options(session))
         if result.returncode:
-            raise _process_error(result)
+            raise _process_error(result, _codex_error(result.stdout))
         try:
             response = final_message.read_text(encoding="utf-8").strip()
         except OSError as error:
@@ -403,57 +459,81 @@ def _staging_root() -> str | None:
     return "/tmp" if inside_home else None
 
 
-def _run_antigravity(task: dict, workspace: Path, prompt: str) -> str:
+def _project_files(workspace: Path) -> str:
+    """The start of a project's file list, for a model that can open files but not look for them."""
+    git = shutil.which("git")
+    listing = git and _invoke([git, "-C", str(workspace), "ls-files", "-coz", "--exclude-standard"],
+                              timeout=CATALOG_TIMEOUT)
+    if listing and not listing.returncode:
+        names = listing.stdout.split("\0")[:-1]
+    else:
+        def visible():
+            for folder, folders, files in os.walk(workspace):
+                folders[:] = sorted(name for name in folders if not name.startswith("."))
+                yield from (os.path.relpath(os.path.join(folder, name), workspace) for name in sorted(files))
+        names = list(islice(visible(), LISTED_FILES + 1))
+    more = ["… (liste kısaltıldı)"] if len(names) > LISTED_FILES else []
+    return "\n".join([*names[:LISTED_FILES], *more])
+
+
+def _run_antigravity(task: dict, workspace: Path, prompt: str, session: Session | None = None) -> str:
     write = task.get("write", False)
     if write and task.get("files"):
         raise RuntimeError("Antigravity yazma görevlerinde files kullanılamaz; görev çalışma alanında çalışır.")
     with tempfile.TemporaryDirectory(prefix="orchestra-agy-", dir=_staging_root()) as temporary:
-        directory = workspace if write else Path(temporary)
-        if not write:
+        # The staged copies are gone after one run, so a session works in the project itself.
+        directory = workspace if write or session else Path(temporary)
+        if directory is not workspace:
             _copy_selected_files(task.get("files", []), workspace, directory)
         executable = _executable("antigravity")
         model = task["model"]
         effort = task.get("effort")
-        try:
-            entries = _antigravity_model_entries(_antigravity_models(executable, Path(temporary)))
-        except RuntimeError:
-            entries = []
-        if entries:
-            model, effort = _resolve_antigravity_model(model, effort, entries)
+        # The catalogue takes seconds and agy refuses an unknown id itself, so messages with one skip it.
+        if not session or effort or not re.fullmatch(r"[a-z0-9][a-z0-9._:/-]*", model):
+            try:
+                entries = _antigravity_model_entries(_antigravity_models(executable, Path(temporary)))
+            except RuntimeError:
+                entries = []
+            if entries:
+                model, effort = _resolve_antigravity_model(model, effort, entries)
         args = [
             executable, "--model", model, "--mode", "auto" if write else "plan", "--sandbox",
-            "--output-format", "json", "--print-timeout", "14m",
+            "--output-format", "stream-json" if session else "json",
+            "--print-timeout", "59m" if session else "14m",
         ]
         if effort:
             args.extend(["--effort", effort])
         if not write and task.get("role") != "computer_use":
             # Plan mode alone still reads any file and runs commands the user has allowed elsewhere.
             # Headless agy cannot ask either: an open request ends the turn with an empty answer,
-            # while a refusal goes back to the model, which then works with the staged files.
-            denied = ["command(*)", f"read_file({Path.home()})"]
-            args.extend(["--settings", json.dumps({"permissions": {"deny": denied}})])
-        # The /model hook must not take a delegated run for the user's own chat.
-        result = _invoke([*args, "-p", prompt], cwd=directory, env={**os.environ, "ORKESTRA_TASK": "1"})
-        try:
-            payload = json.loads(result.stdout)
-        except ValueError as error:
-            if result.returncode:
-                raise _process_error(result) from error
-            raise RuntimeError("Antigravity çıktısı JSON olarak okunamadı.") from error
-        if not isinstance(payload, dict):
-            raise RuntimeError("Antigravity JSON çıktısı beklenen yapıda değil.")
-        status = payload.get("status")
-        if result.returncode or status != "SUCCESS":
-            detail = payload.get("error") or (status if status != "SUCCESS" else "")
-            raise _process_error(result, str(detail) if detail else "")
-        response = payload.get("response")
-        if not isinstance(response, str) or not response.strip():
+            # while a refusal goes back to the model, which then works with the files it has.
+            settings = {"permissions": {"deny": ["command(*)", f"read_file({Path.home()})"]}}
+            if session:
+                settings = {"permissions": {"deny": ["command(*)", "write_file(*)"]},
+                            "allowNonWorkspaceAccess": False, "agentMode": ""}
+                if not session.id:
+                    prompt += ("\n\nBu modda komut çalıştıramaz, klasör listeleyemez ve proje klasörünün dışını "
+                               "okuyamazsın. Dosyaları yoluyla aç. Proje dosyaları:\n" + _project_files(workspace))
+            args.extend(["--settings", json.dumps(settings)])
+
+        def ask(message: str) -> dict:
+            resume = ["--conversation", session.id] if session and session.id else []
+            result = _invoke([*args, *resume, "-p", message], cwd=directory, **_session_options(session))
+            return _antigravity_payload(result, bool(session))
+
+        payload = ask(prompt)
+        if session and not payload["response"]:
+            # A tool that needs permission has ended the turn, but the conversation can go on without it.
+            refused = ", ".join(sorted({str(action.get("action")) for action in payload.get("denied_actions") or []}))
+            payload = ask(f"Yanıtın boş geldi. Bu modda izin verilmeyen bir araç çağırdın{refused and f' ({refused})'}. "
+                          "Onu yeniden deneme. Proje klasörünün içinde kalarak işi bitir ve yanıtını yaz.")
+        response = payload["response"]
+        if not response:
             raise RuntimeError(
                 "Antigravity boş sonuç döndürdü. Model büyük olasılıkla izin isteyen bir araç çağırdı; "
                 "bu modda izin sorulamaz."
             )
-        response = response.strip()
-        if task.get("role") == "computer_use":
+        if task.get("role") == "computer_use" and not session:
             status, _, observation = response.partition("\n")
             if status.strip() != "UI_OK" or not observation.strip():
                 raise RuntimeError("Computer Use için arayüz doğrulaması gerekli. " + response[:500])
@@ -461,7 +541,27 @@ def _run_antigravity(task: dict, workspace: Path, prompt: str) -> str:
         return response
 
 
-def _opencode_error_detail(error: object) -> str:
+def _antigravity_payload(result: subprocess.CompletedProcess[str], stream: bool) -> dict:
+    """Check the outcome that agy has printed, in a stream as the last line."""
+    try:
+        payload = json.loads(result.stdout.strip().rpartition("\n")[2] if stream else result.stdout)
+    except ValueError as error:
+        if result.returncode:
+            raise _process_error(result) from error
+        raise RuntimeError("Antigravity çıktısı JSON olarak okunamadı.") from error
+    if stream and isinstance(payload, dict):
+        payload = payload.get("result")
+    if not isinstance(payload, dict):
+        raise RuntimeError("Antigravity JSON çıktısı beklenen yapıda değil.")
+    status = payload.get("status")
+    if result.returncode or status != "SUCCESS":
+        detail = payload.get("error") or (status if status != "SUCCESS" else "")
+        raise _process_error(result, str(detail) if detail else "")
+    response = payload.get("response")
+    return {**payload, "response": response.strip() if isinstance(response, str) else ""}
+
+
+def _error_detail(error: object) -> str:
     if isinstance(error, str):
         return error.strip()
     if isinstance(error, dict):
@@ -475,7 +575,7 @@ def _opencode_error_detail(error: object) -> str:
     return ""
 
 
-def _run_opencode(task: dict, workspace: Path, prompt: str) -> str:
+def _run_opencode(task: dict, workspace: Path, prompt: str, session: Session | None = None) -> str:
     if task.get("effort"):
         raise RuntimeError("OpenCode görevleri effort parametresini desteklemez.")
     # The shared background server ignores the settings of a single run and outlives a timeout.
@@ -502,23 +602,15 @@ def _run_opencode(task: dict, workspace: Path, prompt: str) -> str:
             "mode": "primary", "description": "Orchestra read-only task", "permissions": rules,
         }}}
         args.extend(["--agent", agent])
-        env = {**os.environ, "OPENCODE_CONFIG_CONTENT": json.dumps(config),
-               "OPENCODE_DISABLE_PROJECT_CONFIG": "1"}
-    result = _invoke([*args, "--", prompt], cwd=workspace, env=env)
+        env = {"OPENCODE_CONFIG_CONTENT": json.dumps(config), "OPENCODE_DISABLE_PROJECT_CONFIG": "1"}
+    if session and session.id:
+        args.extend(["--session", session.id])
+    result = _invoke([*args, "--", prompt], cwd=workspace, env=env, **_session_options(session))
 
     parts = []
     error_detail = ""
     saw_json = False
-    for raw in result.stdout.splitlines():
-        line = raw.strip()
-        if not line:
-            continue
-        try:
-            event = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(event, dict):
-            continue
+    for event in _json_events(result.stdout):
         saw_json = True
         event_type = event.get("type")
         if event_type == "text":
@@ -526,7 +618,7 @@ def _run_opencode(task: dict, workspace: Path, prompt: str) -> str:
             if isinstance(part, dict) and isinstance(part.get("text"), str):
                 parts.append(part["text"])
         elif event_type == "error":
-            detail = _opencode_error_detail(event.get("error"))
+            detail = _error_detail(event.get("error"))
             if detail:
                 error_detail = detail
 

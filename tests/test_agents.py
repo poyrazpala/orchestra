@@ -1,0 +1,400 @@
+import tests  # Must stay first: isolates settings, tools and the network.
+
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+import agents
+
+
+ROOT = Path(__file__).resolve().parents[1]
+CODEX = {"provider": "codex", "model": "gpt-a", "effort": "high"}
+AGY = {"provider": "antigravity", "model": "gemini-a"}
+ROLES = {"chief": AGY, "testing": CODEX, "research": AGY, "execution": {"provider": "opencode", "model": "oc/free"},
+         "computer_use": CODEX}
+
+
+class ChatCase(unittest.TestCase):
+    """One chat whose agents are played by `answer`, a function or a list of answers."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.folder = Path(directory.name).resolve()
+        self.workspace = self.folder / "project"
+        (self.workspace / "src").mkdir(parents=True)
+        self.chat = self.folder / "chat"
+        self.chat.mkdir()
+        self.calls = []
+        self.answer = lambda call: "ok"
+        self.named = True  # Does the provider say which session it has opened?
+        for target in (patch.object(agents, "run_task", self.run_task), patch.object(agents, "_note", lambda text: None)):
+            target.start()
+            self.addCleanup(target.stop)
+
+    def run_task(self, task, workspace, prompt, session):
+        call = {**task, "folder": workspace, "prompt": prompt, "resumed": session.id, "start": time.monotonic()}
+        self.calls.append(call)
+        call["session"] = session.id or f"{task['role']}-{len(self.calls)}"
+        session.id = call["session"] if self.named else None
+        try:
+            answer = self.answer(call) if callable(self.answer) else self.answer.pop(0)
+        finally:
+            call["end"] = time.monotonic()
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    def send(self, message="Do it", role="testing", chat=None, workspace=None, **options):
+        selection = options.pop("selection", ROLES[role])
+        agents.send(chat or self.chat, role, selection, workspace or self.workspace, message, **options)
+        return self.calls[-1]
+
+    def ask(self, message="Fix the bug", roles=ROLES, **options):
+        if message:
+            with (self.chat / "messages.jsonl").open("a") as handle:
+                handle.write(json.dumps(message, ensure_ascii=False) + "\n")
+        return agents.ask_chief(self.chat, roles, self.workspace, **options)
+
+    def prompts(self, role):
+        return [call["prompt"] for call in self.calls if call["role"] == role]
+
+
+class Sessions(ChatCase):
+    def test_follow_up_continues_the_session_and_repeats_nothing(self):
+        first, second = self.send("Run the tests"), self.send("Now the slow ones")
+        self.assertIn("testing rolündesin", first["prompt"])
+        self.assertTrue(first["prompt"].endswith("\n\nRun the tests"))
+        self.assertEqual((second["prompt"], second["resumed"]), ("Now the slow ones", first["session"]))
+
+    def test_role_chat_model_project_and_new_start_their_own_session(self):
+        first = self.send()
+        other_chat, other_project = self.folder / "chat2", self.folder / "project2"
+        other_chat.mkdir()
+        other_project.mkdir()
+        for options in ({"role": "research"}, {"chat": other_chat}, {"workspace": other_project}, {"new": True},
+                        {"selection": {**CODEX, "model": "gpt-b"}}, {"selection": {**AGY, "model": "gpt-a"}}):
+            with self.subTest(options=options):
+                call = self.send(**options)
+                self.assertIsNone(call["resumed"])
+                self.assertIn("rolündesin", call["prompt"])
+        self.assertEqual(len({call["session"] for call in self.calls}), len(self.calls))
+        self.assertEqual(first["folder"], self.workspace)
+
+    def test_effort_and_a_subfolder_keep_the_session(self):
+        first = self.send()
+        call = self.send(selection={**CODEX, "effort": "low"}, workspace=self.workspace / "src")
+        self.assertEqual((call["resumed"], call["effort"], call["folder"]), (first["session"], "low", self.workspace))
+
+    def test_changed_permission_is_announced_once(self):
+        self.assertIn("salt okunur", self.send()["prompt"])
+        first, second, back = self.send("Edit", write=True), self.send("More", write=True), self.send("Look")
+        self.assertRegex(first["prompt"], r"^Bu işte .*dosya değiştirebilir.*\n\nEdit$")
+        self.assertEqual(second["prompt"], "More")
+        self.assertRegex(back["prompt"], r"^Bu iş salt okunur.*\n\nLook$")
+
+    def test_message_that_failed_can_be_sent_again_in_the_same_session(self):
+        self.answer = [RuntimeError("quota"), "ok", RuntimeError("quota"), "ok"]
+        with self.assertRaisesRegex(RuntimeError, r"^testing: quota$"):
+            self.send("First")
+        # Nobody knows whether the agent has seen its opening, so it goes out again.
+        self.assertIn("rolündesin", self.send("First")["prompt"])
+        with self.assertRaisesRegex(RuntimeError, r"quota Oturum artık açılmıyorsa --new"):
+            self.send("Second")
+        self.assertEqual(self.send("Second")["prompt"], "Second")
+        self.assertEqual({call["session"] for call in self.calls}, {"testing-1"})
+
+    def test_opening_is_repeated_when_the_provider_names_no_session(self):
+        self.named = False
+        for _ in range(2):
+            self.assertIn("rolündesin", self.send()["prompt"])
+
+    def test_file_cut_off_by_a_crash_starts_a_new_session(self):
+        self.send()
+        for content in ("", "{", "[]", '{"session": "x"}'):
+            with self.subTest(content=content):
+                (self.chat / "testing.json").write_text(content)
+                self.assertIsNone(self.send()["resumed"])
+
+    def test_messages_to_one_agent_wait_for_each_other_and_other_agents_do_not(self):
+        self.answer = lambda call: time.sleep(0.3) or "ok"
+        threads = [threading.Thread(target=self.send, kwargs={"role": role}) for role in ("testing", "testing", "research")]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(5)
+        one, two = sorted((call for call in self.calls if call["role"] == "testing"), key=lambda call: call["start"])
+        other, = (call for call in self.calls if call["role"] == "research")
+        self.assertGreaterEqual(two["start"], one["end"])
+        self.assertEqual(two["resumed"], one["session"])
+        self.assertLess(other["start"], one["end"])
+
+
+class ChiefElsewhere(ChatCase):
+    ORDER = '<delegate role="{}"{}>\n{}\n</delegate>'
+
+    def orders(self, *orders):
+        return "\n".join(self.ORDER.format(role, options, text) for role, options, text in orders)
+
+    def test_answer_comes_back_unchanged_and_the_session_stays_open(self):
+        self.answer = ["**Done**\n\n`a.py:3`", "Again"]
+        self.assertEqual(self.ask("Fix a.py"), "**Done**\n\n`a.py:3`")
+        self.assertEqual(self.ask("And b.py"), "Again")
+        first, second = self.prompts("chief")
+        for part in ("- testing: codex gpt-a, efor high", "- execution: opencode oc/free", "<delegate role=", "Alt ajan bu sohbeti görmez"):
+            self.assertIn(part, first)
+        self.assertNotIn("chief:", first)
+        self.assertEqual(second, "And b.py")
+        self.assertEqual(self.calls[1]["resumed"], self.calls[0]["session"])
+
+    def test_chief_directs_agents_until_it_is_satisfied(self):
+        self.answer = [
+            "Let me check.\n" + self.orders(("testing", "", "Run the tests"), ("research", "", "Read the docs")),
+            "2 failed", "docs say x",
+            self.orders(("testing", "", "Which two?")),
+            "a and b",
+            "a and b fail because of x.",
+        ]
+        self.assertEqual(self.ask(), "a and b fail because of x.")
+        chief = self.prompts("chief")
+        self.assertRegex(chief[1], r'<result role="testing">\n.+\n</result>\n<result role="research">\n.+\n</result>')
+        self.assertEqual(chief[2], '<result role="testing">\na and b\n</result>')
+        # The correction reaches the agent that did the work, without its opening.
+        self.assertEqual(self.prompts("testing")[1], "Which two?")
+        self.assertEqual(len({call["session"] for call in self.calls}), 3)
+
+    def test_agents_that_read_run_together_and_one_that_writes_runs_alone(self):
+        rounds = [self.orders(("testing", "", "t"), ("research", "", "r"), ("execution", ' write="true"', "e"),
+                              ("research", "", "again"), ("computer_use", "", "c")), "Done"]
+        self.answer = lambda call: rounds.pop(0) if call["role"] == "chief" else time.sleep(0.2) or "ok"
+        self.ask(write=True)
+        testing, research, execution, again, screen = sorted(self.calls[1:-1], key=lambda call: (call["start"], call["role"] != "testing"))
+        self.assertLess(max(testing["start"], research["start"]), min(testing["end"], research["end"]))
+        self.assertGreaterEqual(execution["start"], max(testing["end"], research["end"]))
+        self.assertGreaterEqual(again["start"], execution["end"])
+        self.assertGreaterEqual(screen["start"], again["end"])
+        self.assertEqual([call["write"] for call in self.calls], [True, False, False, True, False, False, True])
+
+    def test_agent_cannot_write_when_the_message_was_read_only(self):
+        self.answer = [self.orders(("execution", ' write="true"', "Edit")), "May I?"]
+        self.assertEqual(self.ask(), "May I?")
+        self.assertEqual(self.prompts("execution"), [])
+        self.assertIn("izin iste", self.prompts("chief")[1])
+
+    def test_problem_with_an_agent_goes_to_the_chief(self):
+        self.answer = [self.orders(("debugging", "", "a"), ("chief", "", "b"), ("testing", "", "c")), RuntimeError("quota"), "Sorry"]
+        self.assertEqual(self.ask(), "Sorry")
+        results = self.prompts("chief")[1]
+        self.assertEqual(results.count('status="error"'), 3)
+        self.assertEqual(results.count("atanmamış"), 2)
+        self.assertIn("testing: quota", results)
+
+    def test_order_is_read_however_the_chief_lays_it_out(self):
+        for text in ('<delegate role="testing">Run</delegate>', '  <delegate role="testing" write="false">\n\nRun\n</delegate>  ',
+                     '```xml\n<delegate new="true" role="testing">\nRun\n</delegate>\n```'):
+            with self.subTest(text=text):
+                self.answer = [text, "ok", "Done"]
+                self.assertEqual(self.ask(), "Done")
+                self.assertTrue(self.prompts("testing")[-1].endswith("Run"))
+        self.answer = ["Write `<delegate role=\"testing\">` to give work."]
+        self.assertIn("<delegate", self.ask("How does it work?"))
+
+    def test_endless_delegation_ends(self):
+        order = self.orders(("testing", "", "Again"))
+        self.answer = lambda call: order if call["role"] == "chief" else "ok"
+        self.assertIn("sınırına", self.ask())
+        self.assertEqual(len(self.prompts("testing")), agents.MAX_ROUNDS)
+        self.assertIn("artık iş veremezsin", self.prompts("chief")[-1])
+
+    def test_message_is_delivered_once_and_kept_after_a_failure(self):
+        self.answer = [RuntimeError("quota"), "Done", "Note"]
+        with self.assertRaises(RuntimeError):
+            self.ask("Fix the bug")
+        self.assertEqual(self.ask(None), "Done")
+        self.assertTrue(self.prompts("chief")[1].endswith("Fix the bug"))
+        with self.assertRaisesRegex(ValueError, "zaten iletildi"):
+            self.ask(None)
+        self.assertEqual(self.ask(None, note="The picture shows a cat"), "Note")
+        self.assertEqual(self.prompts("chief")[-1], "Aracı sohbetin notu: The picture shows a cat")
+
+    def test_no_message_is_lost_when_an_earlier_one_did_not_arrive(self):
+        self.answer = [RuntimeError("quota"), "Done", "Next"]
+        with self.assertRaises(RuntimeError):
+            self.ask("Fix\u2028a.py")
+        self.assertEqual(self.ask("Try again", note="picture"), "Done")
+        self.assertRegex(self.prompts("chief")[1], r"(?s)ulaşmamış önceki mesajları.*:\n\nFix\u2028a.py\n\n"
+                         r"Kullanıcının son mesajı:\n\nTry again\n\nAracı sohbetin notu: picture$")
+        with (self.chat / "messages.jsonl").open("a") as handle:
+            handle.write('"Thanks"\n')  # Codex sends a message again after a stopped turn.
+        self.ask("Thanks")
+        self.assertEqual(self.prompts("chief")[2], "Thanks")
+
+    def test_chief_learns_about_changed_roles(self):
+        self.ask("One")
+        changed = {**ROLES, "testing": {**CODEX, "model": "gpt-b"}}
+        self.ask("Two", roles=changed)
+        self.ask("Three", roles=changed)
+        _, second, third = self.prompts("chief")
+        self.assertRegex(second, r"(?s)^Alt ajanların.*- testing: codex gpt-b, efor high.*\n\nTwo$")
+        self.assertEqual(third, "Three")
+
+
+FAKE = '''#!/usr/bin/env python3
+import json, os, sys, time
+from pathlib import Path
+tool, args = Path(sys.argv[0]).name, sys.argv[1:]
+value = lambda name: args[args.index(name) + 1] if name in args else None
+prompt = sys.stdin.read() if tool == "codex" else args[-1]
+old = {"codex": "resume", "agy": "--conversation", "opencode": "--session"}[tool]
+session = value(old) or f"{tool}-{os.getpid()}"
+here = Path(sys.argv[0]).parent
+with open(here / "log", "a") as log:
+    log.write(json.dumps({"tool": tool, "args": args, "prompt": prompt, "cwd": os.getcwd(), "old": value(old),
+                          "session": session, "task": os.environ.get("ORKESTRA_TASK")}) + "\\n")
+answer = f"{tool} answer"
+if tool == "agy" and "bekle" in prompt:
+    answer = '<delegate role="testing">sleep</delegate>'
+if tool == "codex":
+    print(json.dumps({"type": "thread.started", "thread_id": session}), flush=True)
+    if prompt.endswith("sleep"):
+        (here / "agent").write_text(str(os.getpid()))
+        time.sleep(12)
+    Path(value("--output-last-message")).write_text(answer)
+elif tool == "agy":
+    print(json.dumps({"event": "init", "conversation_id": session}))
+    print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": answer}}))
+else:
+    print(json.dumps({"type": "text", "sessionID": session, "part": {"text": answer}}))
+'''
+
+
+class CommandLine(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.folder = Path(directory.name).resolve()
+        self.home, self.codex_home = self.folder / "orkestra", self.folder / "codex-home"
+        for folder in (self.home, self.codex_home, self.folder / "bin", self.folder / "project"):
+            folder.mkdir()
+        for tool in ("codex", "agy", "opencode"):
+            program = self.folder / "bin" / tool
+            program.write_text(FAKE)
+            program.chmod(0o755)
+        self.env = {name: value for name, value in os.environ.items()
+                    if name not in ("CODEX_THREAD_ID", "ANTIGRAVITY_ROOT_CONVERSATION_ID", "CODEX_SANDBOX", "ORKESTRA_TASK")}
+        self.env.update(ORKESTRA_HOME=str(self.home), CODEX_HOME=str(self.codex_home), CODEX_THREAD_ID="chat-1",
+                        PATH=f"{self.folder / 'bin'}{os.pathsep}{os.environ['PATH']}")
+        self.save(ROLES)
+
+    def save(self, roles, name="orchestra-role-models.json"):
+        (self.codex_home / name).write_text(json.dumps(roles))
+
+    def start(self, *args, **env):
+        return subprocess.Popen([sys.executable, str(ROOT / "orkestra"), *args], cwd=self.folder / "project", text=True,
+                                env={**self.env, **env}, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    def orkestra(self, *args, code=0, **env):
+        process = self.start(*args, **env)
+        stdout, stderr = process.communicate(timeout=20)
+        self.assertEqual(process.returncode, code, stderr)
+        return stdout if code == 0 else stderr
+
+    def log(self):
+        log = self.folder / "bin" / "log"
+        return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+    def test_every_provider_continues_its_session(self):
+        for role, tool in (("testing", "codex"), ("research", "agy"), ("execution", "opencode")):
+            with self.subTest(role=role):
+                self.assertEqual(self.orkestra("agent", role, "It's ’first’"), f"{tool} answer\n")
+                self.assertEqual(self.orkestra("agent", role, "--write", "second"), f"{tool} answer\n")
+                first, second = self.log()[-2:]
+                self.assertEqual((first["tool"], first["old"], second["old"]), (tool, None, first["session"]))
+                self.assertIn("It's ’first’", first["prompt"])
+                self.assertEqual((first["cwd"], first["task"]), (str(self.folder / "project"), "1"))
+
+    def test_stored_message_reaches_the_chief_and_only_the_answer_is_printed(self):
+        waiting = self.home / "chats" / "codex" / "chat-1" / "messages.jsonl"
+        waiting.parent.mkdir(parents=True)
+        waiting.write_text('"Merhaba"\n')
+        self.assertEqual(self.orkestra("chief"), "agy answer\n")
+        self.assertTrue(self.log()[0]["prompt"].split("\n\nBu modda")[0].endswith("Merhaba"))
+        self.assertIn("zaten iletildi", self.orkestra("chief", code=2))
+
+    def test_agents_are_refused_where_they_must_not_or_cannot_run(self):
+        both = {"ANTIGRAVITY_ROOT_CONVERSATION_ID": "chat-2"}
+        for message, env, args in (
+            ("Alt ajan başka ajan", {"ORKESTRA_TASK": "1"}, ()), ("sandbox dışında", {"CODEX_SANDBOX": "seatbelt"}, ()),
+            ("sohbetinin içinden", {"CODEX_THREAD_ID": ""}, ()), ("--host", both, ()),
+            ("kapalı veya duraklatılmış", both, ("--host", "antigravity")), ("geçersiz", {"CODEX_THREAD_ID": "../x"}, ()),
+            ("sandbox dışında", {"ORKESTRA_HOME": "/dev/null/x"}, ()),
+        ):
+            with self.subTest(message=message, env=env):
+                self.assertIn(message, self.orkestra("agent", "testing", "hi", *args, code=2, **env))
+        self.assertIn("atanmamış", self.orkestra("agent", "debugging", "hi", code=2))
+        self.assertIn("boş olamaz", self.orkestra("agent", "testing", " ", code=2))
+        (self.codex_home / "orchestra-paused").write_text("model\n")
+        self.assertIn("duraklatılmış", self.orkestra("agent", "testing", "hi", code=2))
+        self.assertEqual(self.log(), [])
+
+    def test_chosen_model_set_covers_the_manual_profile(self):
+        chosen = {"version": 1, "set": "quality", "run_id": "r", "created_at": "c",
+                  "roles": {"chef": AGY, "testing": {"provider": "codex", "model": "from-set"}}}
+        for content, model in ((json.dumps(chosen), "from-set"), (json.dumps({**chosen, "version": 2}), "gpt-a"), ("{", "gpt-a")):
+            with self.subTest(content=content):
+                (self.codex_home / "orchestra-active-set.json").write_text(content)
+                self.orkestra("agent", "testing", "hi")
+                args = self.log()[-1]["args"]
+                self.assertEqual(args[args.index("--model") + 1], model)
+
+    def test_antigravity_chat_uses_its_own_profile(self):
+        self.orkestra("roles", "set", "testing", "opencode", "x/y", code=2)
+        self.orkestra("roles", "set", "testing", "codex", "own-model")
+        self.orkestra("agent", "testing", "hi", CODEX_THREAD_ID="", ANTIGRAVITY_ROOT_CONVERSATION_ID="chat-1")
+        self.assertIn("own-model", self.log()[-1]["args"])
+        self.assertTrue((self.home / "chats" / "antigravity" / "chat-1" / "testing.json").exists())
+
+    def test_stopping_the_chief_stops_the_agent_it_started(self):
+        chat = self.home / "chats" / "codex" / "chat-1"
+        chat.mkdir(parents=True)
+        (chat / "stop").write_text("an earlier turn")
+        mark = self.folder / "bin" / "agent"
+        for name, stop in (("command", lambda: process.send_signal(signal.SIGTERM)),
+                           ("turn", lambda: (chat / "stop").write_text("this turn"))):
+            with self.subTest(name):
+                mark.unlink(missing_ok=True)
+                process = self.start("chief", "--note", "bekle")
+                self.addCleanup(process.communicate)
+                self.addCleanup(process.kill)
+                deadline = time.monotonic() + 8
+                while not (mark.exists() and mark.read_text()) and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertIsNone(process.poll())
+                stop()
+                self.assertEqual(process.wait(timeout=8), 130)
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(int(mark.read_text()), 0)
+                # The agent's session survives, so the work can go on in it.
+                saved = json.loads((chat / "testing.json").read_text())
+                self.assertEqual(saved["session"], self.log()[-1]["session"])
+
+    def test_chats_left_alone_for_a_month_are_forgotten(self):
+        for name, days in (("old", 31), ("recent", 29)):
+            folder = self.home / "chats" / "antigravity" / name
+            folder.mkdir(parents=True)
+            (folder / "testing.json").write_text("{}")
+            os.utime(folder, (time.time() - days * 86400,) * 2)
+        self.orkestra("agent", "testing", "hi")
+        self.assertEqual({path.name for path in (self.home / "chats").glob("*/*")}, {"recent", "chat-1"})
+
+
+if __name__ == "__main__":
+    unittest.main()

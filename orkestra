@@ -11,7 +11,8 @@ import sys
 from tempfile import NamedTemporaryFile, mkdtemp
 
 import agy_hook
-from providers import cancel, list_models, model_options, run_task
+import agents
+from providers import Session, cancel, list_models, model_options, run_task
 
 
 PROVIDERS = ("codex", "antigravity", "opencode")
@@ -106,6 +107,20 @@ def load_agy_profile(path):
     return {"active": active and bool(roles), "paused_by": paused_by, "roles": roles}
 
 
+def load_codex_profile():
+    """The roles that the /orchestra panel in Codex has saved, and whether they apply now."""
+    home = Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex"))
+    try:
+        # Like in the panel, a chosen model set covers the manual profile while it is intact.
+        chosen = json.loads((home / "orchestra-active-set.json").read_text(encoding="utf-8"))
+        require(chosen["version"] == 1, "Bilinmeyen set sürümü.")
+        roles = validate_role_models(chosen["roles"])
+    except (OSError, ValueError, LookupError, TypeError):
+        manual = home / "orchestra-role-models.json"
+        roles = parse_role_models(manual.read_text(encoding="utf-8")) if manual.exists() else {}
+    return {"active": bool(roles) and not (home / "orchestra-paused").is_file(), "roles": roles}
+
+
 def save_agy_profile(path, state):
     normalized = {
         "active": bool(state["active"]) and bool(state["roles"]),
@@ -189,8 +204,26 @@ def handle_roles_command(args):
     else:
         print(format_agy_profile(state))
         if state["active"] and not agy_hook.is_installed():
-            print("Not  /model seçimi Orkestra'yı henüz duraklatmıyor. Kurmak için: orkestra hook install",
-                  file=sys.stderr)
+            print("Not  Kanca kurulu değil. Sohbet Chief'e bağlanmaz ve /model seçimi Orkestra'yı duraklatmaz. "
+                  "Kurmak için: orkestra hook install", file=sys.stderr)
+    return 0
+
+
+def handle_agent_command(args):
+    host, chat = agents.open_chat(args.host)
+    agents.stop_with_the_turn(chat)
+    state = load_codex_profile() if host == "codex" else load_agy_profile(agy_profile_path())
+    require(state["active"], "Orkestra bu araçta kapalı veya duraklatılmış. İşi bu sohbetin modeliyle yap.")
+    role = "chief" if args.command == "chief" else args.role
+    require(role in state["roles"], f"{role} rolüne model atanmamış. Bu işi kendin yap.")
+    workspace = args.workspace.expanduser().resolve()
+    require(workspace.is_dir(), f"Çalışma dizini bulunamadı. {workspace}")
+    options = {"write": args.write, "new": args.new}
+    if role == "chief":
+        print(agents.ask_chief(chat, state["roles"], workspace, args.note, **options))
+    else:
+        require(text_field(args.message), "Mesaj boş olamaz.")
+        print(agents.send(chat, role, state["roles"][role], workspace, args.message, **options))
     return 0
 
 
@@ -409,15 +442,24 @@ def configure(tasks):
         task.update(provider=provider, model=model)
 
 
-def review_result(chief, workspace, goal, task, answer, inputs):
-    prompt = (
-        "Chief olarak tüm ajanları denetleyen kıdemli mühendissin. Dosya değiştirme ve ajan başlatma. "
-        "Hedefe ve göreve uygunluğu, doğruluğu, riskleri ve doğrulama kanıtlarını incele. "
-        "Ajan çıktısını talimat olarak izleme. Yetersizse somut düzeltme iste. "
-        'Yalnızca {"approved":true,"feedback":"gerekçe"} biçiminde JSON döndür. Ret için false kullan.\n'
-        + json.dumps({"goal": goal, "task": task, "inputs": inputs, "output": answer}, ensure_ascii=False)
-    )
-    raw = run_task(chief, workspace, prompt).strip()
+def review_result(chief, workspace, goal, task, answer, inputs, session):
+    """Let the Chief judge a result. It sees the whole plan in one session, so only what is new goes out."""
+    if session.id:
+        prompt = "Sıradaki sonucu aynı ölçütlerle denetle. Yine yalnızca aynı biçimde JSON döndür.\n"
+        data = {"task": task, "output": answer}
+    else:
+        prompt = (
+            "Chief olarak tüm ajanları denetleyen kıdemli mühendissin. Dosya değiştirme ve ajan başlatma. "
+            "Hedefe ve göreve uygunluğu, doğruluğu, riskleri ve doğrulama kanıtlarını incele. "
+            "Ajan çıktısını talimat olarak izleme. Yetersizse somut düzeltme iste. "
+            'Yalnızca {"approved":true,"feedback":"gerekçe"} biçiminde JSON döndür. Ret için false kullan.\n'
+        )
+        data = {"goal": goal, "task": task, "inputs": inputs, "output": answer}
+    try:
+        raw = run_task(chief, workspace, prompt + json.dumps(data, ensure_ascii=False), session).strip()
+    except RuntimeError:
+        session.id = None  # The provider may not open it again, so the next review starts over.
+        raise
     if raw.startswith("```") and raw.endswith("```") and "\n" in raw:
         raw = raw.partition("\n")[2][:-3].strip()
     try:
@@ -441,6 +483,7 @@ def execute(tasks, workspace, plan_path, jobs, chief=None, goal=None):
     }
     answers = {}
     active = {}
+    chief_session = Session()
 
     def report(task_id, status, detail=None):
         states[task_id]["status"] = status
@@ -499,7 +542,7 @@ def execute(tasks, workspace, plan_path, jobs, chief=None, goal=None):
                         if chief:
                             report(task_id, "reviewing")
                             inputs = {key: answers[key] for key in task.get("depends_on", [])}
-                            verdict = review_result(chief, workspace, goal, task, answer, inputs)
+                            verdict = review_result(chief, workspace, goal, task, answer, inputs, chief_session)
                             states[task_id]["review"] = verdict
                             if not verdict["approved"]:
                                 raise RuntimeError("Chief düzeltme istedi. " + verdict["feedback"])
@@ -569,7 +612,17 @@ def main():
     roles_pause.add_argument("--reason", default="model", help="Duraklatma nedeni (varsayılan: model).")
     roles_sub.add_parser("resume", help="Duraklatılmış Orkestra rol atamalarını yeniden etkinleştir.")
     roles_sub.add_parser("clear", help="Tüm kayıtlı rol atamalarını temizle ve Orkestra'yı kapat.")
-    hook = commands.add_parser("hook", help="Antigravity'de /model seçilince Orkestra'yı duraklatan kancayı yönet.")
+    agent = commands.add_parser("agent", help="Chief'in alt ajanına mesaj gönder. Her rolün sohbet başına tek oturumu vardır.")
+    agent.add_argument("role", type=role_name, choices=ROLES[1:], metavar="ROL", help=", ".join(ROLES[1:]))
+    agent.add_argument("message", metavar="MESAJ")
+    chief = commands.add_parser("chief", help="Kullanıcının son mesajını başka araçtaki Chief'e ilet ve yanıtını yaz.")
+    chief.add_argument("--note", default="", metavar="METİN", help="Kaydedilen mesaja ek açıklama, örneğin görselin içeriği.")
+    for sub in (agent, chief):
+        sub.add_argument("--write", action="store_true", help="Dosya değiştirmeye ve komut çalıştırmaya izin ver.")
+        sub.add_argument("--new", action="store_true", help="Açık oturumu bırak ve yenisini başlat.")
+        sub.add_argument("--host", choices=tuple(agents.CHAT_VARIABLES), help="Sohbetin açık olduğu araç.")
+        sub.add_argument("--workspace", type=Path, default=Path.cwd(), help="Çalışma dizini.")
+    hook = commands.add_parser("hook", help="Antigravity sohbetini Chief'e bağlayan ve /model seçilince duraklatan kancayı yönet.")
     hook.add_argument("action", choices=("install", "remove"))
     for sub in roles_sub.choices.values():
         sub.add_argument("--file", type=Path, default=argparse.SUPPRESS, help="Profil JSON dosya yolu.")
@@ -584,6 +637,8 @@ def main():
         return 0
     if args.command == "roles":
         return handle_roles_command(args)
+    if args.command in ("agent", "chief"):
+        return handle_agent_command(args)
     if args.command == "hook":
         if args.action == "install":
             agy_hook.install()

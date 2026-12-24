@@ -16,6 +16,9 @@ CHANGE = ("\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` 
           "No need to comment on this change if the user doesn't ask about it.\n</USER_SETTINGS_CHANGE>")
 
 
+ANSWER = {"type": "PLANNER_RESPONSE", "source": "MODEL", "content": "ok"}
+
+
 def message(text, change=None):
     content = f"<USER_REQUEST>\n{text}\n</USER_REQUEST>"
     return {"type": "USER_INPUT", "content": content + (CHANGE.format(*change) if change else "")}
@@ -73,8 +76,13 @@ class HookCase(unittest.TestCase):
         self.assertIn("tekrar açmak için /orchestra", step["systemMessage"]["systemMessage"])
         self.assertEqual(self.state(), {"active": False, "paused_by": "model", "roles": ROLES})
 
+    def text(self, answer):
+        """What the hook tells the model, or nothing."""
+        self.assertLessEqual(set(answer), {"injectSteps"})
+        return "".join(step["systemMessage"]["systemMessage"] for step in answer.get("injectSteps", []))
+
     def assertActive(self, answer):
-        self.assertEqual(answer, {})
+        self.assertNotIn("ORKESTRA_PAUSED", self.text(answer))
         self.assertTrue(self.state()["active"])
 
 
@@ -121,9 +129,8 @@ class ModelChoice(HookCase):
 
     def test_profile_from_before_the_hook_is_not_paused_without_a_known_model(self):
         self.profile.write_text(json.dumps({"active": True, "paused_by": None, "roles": {"chef": ROLES["testing"]}}))
-        self.assertEqual(self.call(message("Merhaba")), {})
+        self.assertActive(self.call(message("Merhaba")))
         self.assertEqual(self.state()["roles"], {"chief": ROLES["testing"]})
-        self.assertTrue(self.state()["active"])
 
     def test_missing_or_broken_antigravity_settings_do_not_pause(self):
         for content in ("{", "[]", '{"model": null}', None):
@@ -138,6 +145,107 @@ class ModelChoice(HookCase):
         self.assertActive(self.call(switch, conversationId="sub"))
         self.env["ORKESTRA_TASK"] = "1"
         self.assertActive(self.call(switch))
+
+
+class ChiefInTheChat(HookCase):
+    """While Orchestra is active, the chat is the Chief or passes every message on to it."""
+
+    HERE = ("antigravity", "gemini-4-neon-high")
+
+    def chief(self, provider, model, *extra):
+        result = self.orkestra("roles", "set", "chief", provider, model, *extra)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def note(self, answer):
+        return {"type": "SYSTEM_MESSAGE", "content": self.text(answer)}
+
+    def waiting(self):
+        path = self.home / ".orkestra" / "chats" / "antigravity" / "c" / "messages.jsonl"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def setUp(self):
+        super().setUp()
+        self.activate()
+
+    def test_chat_learns_once_that_it_is_the_chief(self):
+        self.chief(*self.HERE)
+        answer = self.call(message("Merhaba"))
+        text = self.text(answer)
+        for part in ("Chief'i sensin", "- testing: codex m", "Alt ajan bu sohbeti görmez", f"{ROOT / 'orkestra'} agent ROL",
+                     "BypassSandbox true"):
+            self.assertIn(part, text)
+        self.assertNotIn("- chief", text)
+        self.assertEqual(self.call(message("Merhaba"), self.note(answer), message("Devam")), {})
+        self.assertEqual(self.waiting(), [])
+
+    def test_chat_without_a_chief_leads_itself(self):
+        self.assertIn("Chief'i sensin", self.text(self.call(message("Merhaba"))))
+
+    def test_text_is_repeated_after_a_role_change_a_pause_and_a_long_while(self):
+        self.chief(*self.HERE)
+        note = self.note(self.call(message("Merhaba")))
+        filler = {"type": "TOOL", "content": "x" * 300_000}
+        self.assertIn("sensin", self.text(self.call(note, filler, message("Devam"))))
+        self.assertEqual(self.call(filler, note, message("Devam")), {})
+        self.assertEqual(self.orkestra("roles", "pause").returncode, 0)
+        paused = self.note(self.call(note, message("Tek modelle")))
+        self.assertIn("artık geçerli değil", paused["content"])
+        self.assertEqual(self.orkestra("roles", "resume").returncode, 0)
+        self.assertIn("sensin", self.text(self.call(note, paused, message("Orkestra ile"))))
+        self.assertEqual(self.orkestra("roles", "set", "testing", "codex", "other").returncode, 0)
+        self.assertIn("- testing: codex other", self.text(self.call(note, message("Devam"))))
+
+    def test_chat_passes_messages_on_to_a_chief_on_another_tool(self):
+        self.chief("codex", "gpt-x", "--effort", "high")
+        first = self.call(message("Hatayı\ndüzelt", ("None", "Gemini 4 Neon (High)")))
+        for part in ("codex gpt-x, efor high", "Sen yalnızca aracısın", f"{ROOT / 'orkestra'} chief", "--write", "olduğu gibi göster",
+                     "BypassSandbox true"):
+            self.assertIn(part, self.text(first))
+        self.assertEqual(self.waiting(), ["Hatayı\ndüzelt"])
+        second = self.text(self.call(message("Hatayı düzelt"), self.note(first), message("Test et")))
+        self.assertEqual(self.waiting(), ["Hatayı\ndüzelt", "Test et"])
+        self.assertIn(f"{ROOT / 'orkestra'} chief", second)
+        self.assertLess(len(second), 260)
+
+    def test_every_message_is_passed_on_once_whatever_starts_the_model(self):
+        self.chief("codex", "gpt-x")
+        first = [message("Uzun iş"), self.note(self.call(message("Uzun iş")))]
+        # Antigravity runs a long command in the background and starts the model again when it ends.
+        self.assertEqual(self.call(*first, ANSWER, {"type": "SYSTEM_MESSAGE", "content": "Task finished"}), {})
+        self.assertEqual(self.waiting(), ["Uzun iş"])
+        # A message that is typed during a turn joins it.
+        self.assertIn("da kaydedildi", self.text(self.call(*first, ANSWER, message("Bunu da ekle"), invocationNum=2)))
+        self.assertEqual(self.waiting(), ["Uzun iş", "Bunu da ekle"])
+
+    def test_chat_on_another_model_than_the_chief_passes_messages_on(self):
+        cases = [("gemini-4-neon-high", "Gemini Neon (High)", True), ("gemini-4-neon-xhigh", "Gemini Neon (High)", False),
+                 ("claude-opus-5-5-medium", "Claude Opus 5.5 (Medium)", True), ("claude-opus-5-6-medium", "Claude Opus 5.5 (Medium)", False),
+                 ("gemini-4-neon-high", "Orchestrator (Neon)", False), ("gemini-4-neon-xhigh", "Orchestrator (Neon)", True),
+                 ("gemini-pro-orchestrator-neon", "Orchestrator (Neon)", True), ("gemini-pro-orchestrator", "Orchestrator (Neon)", False),
+                 ("gemini-4-neon-high", None, False)]
+        for model, label, here in cases:
+            with self.subTest(model=model, label=label):
+                self.settings.write_text(json.dumps({"model": label, "orchestrator": {"planner": "Gemini Neon (XHigh)"}}))
+                self.chief("antigravity", model)
+                self.assertEqual("sensin" in self.text(self.call(message("Merhaba"))), here)
+
+    def test_orchestra_command_tool_calls_and_agents_get_no_text(self):
+        self.chief("codex", "gpt-x")
+        self.assertEqual(self.call(message("/orchestra")), {})
+        self.assertEqual(self.call(message("Merhaba"), ANSWER, invocationNum=1), {})
+        self.assertEqual(self.call(message("Merhaba"), conversationId="sub"), {})
+        self.assertEqual(self.call(message("")), {})
+        self.env["ORKESTRA_TASK"] = "1"
+        self.assertEqual(self.call(message("Merhaba")), {})
+        self.assertEqual(self.waiting(), [])
+
+    def test_message_is_kept_private_and_inside_its_folder(self):
+        self.chief("codex", "gpt-x")
+        self.call(message("gizli"))
+        folder = self.home / ".orkestra" / "chats" / "antigravity" / "c"
+        self.assertEqual(folder.stat().st_mode & 0o077, 0)
+        self.assertEqual(self.call(message("Merhaba"), conversationId="../../x", rootConversationId="../../x"), {})
+        self.assertEqual(list((self.home / ".orkestra" / "chats").glob("**/*.jsonl")), [folder / "messages.jsonl"])
 
 
 class PausedChats(HookCase):
@@ -222,7 +330,7 @@ class Registration(HookCase):
         self.profile.parent.mkdir()
         self.profile.write_text(json.dumps({"active": True, "paused_by": None, "roles": {"chef": ROLES["testing"]}}))
         self.assertEqual(self.orkestra("hook", "install").returncode, 0)
-        self.assertEqual(self.call(message("Merhaba")), {})
+        self.assertActive(self.call(message("Merhaba")))
         self.choose("Claude Opus 5.5 (Medium)")
         self.assertEqual(set(self.call(message("Merhaba", ("None", "Claude Opus 5.5 (Medium)")))), {"injectSteps"})
         paused = {"active": False, "paused_by": "model", "roles": {"chief": ROLES["testing"]}}
@@ -265,8 +373,9 @@ class Registration(HookCase):
     def test_registered_command_works_from_any_folder_and_an_unusual_path(self):
         copy = self.home / "it's a \"copy\" $HOME"
         copy.mkdir()
-        for name in ("orkestra", "providers.py", "agy_hook.py"):
+        for name in ("orkestra", "providers.py", "agy_hook.py", "agents.py"):
             shutil.copy2(ROOT / name, copy / name)
+        shutil.copytree(ROOT / "native", copy / "native")
         self.activate()
         result = subprocess.run([sys.executable, str(copy / "orkestra"), "hook", "install"], env=self.env,
                                 text=True, capture_output=True, timeout=20)

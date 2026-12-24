@@ -5,10 +5,12 @@ from contextlib import contextmanager
 import fcntl
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 from tempfile import TemporaryDirectory
 import time
 
@@ -16,8 +18,10 @@ import time
 ROOT = Path(__file__).resolve().parent
 BUILD = ROOT / ".orkestra" / "native"
 BINARY = BUILD / "codex"
-TAG = "rust-v0.179.0"  # The release the patches below were written for and tested with.
+TAG = "rust-v0.180.0"  # The release the patches below were written for and tested with.
 UPSTREAM = "https://github.com/openai/codex.git"
+RELEASES = "https://github.com/openai/codex/releases/download"
+SCRIPT_HOST = "codex-code-mode-host"
 UPDATE_INTERVAL = 24 * 60 * 60
 PATCHES = {
     "codex-rs/tui/src/slash_command.rs": (
@@ -33,8 +37,8 @@ PATCHES = {
             "                | SlashCommand::Goal",
         ),
         (
-            "            | SlashCommand::Memories\n            | SlashCommand::Import",
-            "            | SlashCommand::Memories\n            | SlashCommand::Orchestra\n"
+            "            | SlashCommand::Import",
+            "            | SlashCommand::Orchestra\n"
             "            | SlashCommand::Import",
         ),
         (
@@ -84,14 +88,57 @@ PATCHES = {
     ),
     "codex-rs/tui/src/chatwidget/input_submission.rs": (
         (
-            "        let op = AppCommand::user_turn(",
-            """        if render_in_history
-            && matches!(source, UserMessageSource::Prompt | UserMessageSource::StartupPrompt)
-            && reply_text.is_none()
-        {
+            "        let effective_mode = self.effective_collaboration_mode();",
+            """        if matches!(source, UserMessageSource::Prompt | UserMessageSource::StartupPrompt) {
             self.add_orchestra_context(&text, &mut items);
         }
-        let op = AppCommand::user_turn(""",
+        let effective_mode = self.effective_collaboration_mode();""",
+        ),
+    ),
+    "codex-rs/tui/src/chatwidget/session_flow.rs": (
+        (
+            "        let effort = self.effective_reasoning_effort();",
+            """        let mut session = session;
+        if display != SessionConfiguredDisplay::SideConversation {
+            self.open_with_orchestra_chief(&mut session.model, &mut session.reasoning_effort);
+        }
+        let effort = self.effective_reasoning_effort();""",
+        ),
+        (
+            "        self.current_rollout_path = rollout_path;",
+            "        self.forget_orchestra_context();\n        self.current_rollout_path = rollout_path;",
+        ),
+    ),
+    "codex-rs/tui/src/chatwidget/protocol.rs": (
+        (
+            """            TurnStatus::Interrupted => {
+                if replay_kind.is_none() {
+""",
+            """            TurnStatus::Interrupted => {
+                if replay_kind.is_none() {
+                    self.stop_orchestra_agents(&notification.turn.id);
+""",
+        ),
+    ),
+    "codex-rs/tui/src/chatwidget/compaction.rs": (
+        (
+            '        let mut message = "Context compacted".to_string();',
+            """        if !from_replay {
+            self.forget_orchestra_context();
+        }
+        let mut message = "Context compacted".to_string();""",
+        ),
+    ),
+    "codex-rs/tui/src/app_server_session.rs": (
+        (
+            "    let model = launch.model.take();",
+            """    crate::chatwidget::orchestra_panel::start_with_chief(
+        config,
+        thread_params_mode,
+        &mut launch.model,
+        &mut launch.effort,
+    );
+    let model = launch.model.take();""",
         ),
     ),
     "codex-rs/tui/src/chatwidget.rs": (
@@ -186,9 +233,12 @@ PATCHES = {
 NATIVE = ROOT / "native"
 NEW_FILES = {
     "codex-rs/tui/src/chatwidget/orchestra_panel.rs": NATIVE / "orchestra_panel.rs",
+    "codex-rs/tui/src/chatwidget/orchestra_panel_chief.rs": NATIVE / "orchestra_panel_chief.rs",
+    "codex-rs/tui/src/chatwidget/orchestra_chief_rules.md": NATIVE / "orchestra_chief_rules.md",
     "codex-rs/tui/src/chatwidget/orchestra_panel_guides.rs": NATIVE / "orchestra_panel_guides.rs",
     "codex-rs/tui/src/chatwidget/orchestra_panel_sets.rs": NATIVE / "orchestra_panel_sets.rs",
     "codex-rs/tui/src/chatwidget/tests/orchestra_panel_tests.rs": NATIVE / "orchestra_panel_tests.rs",
+    "codex-rs/tui/src/chatwidget/tests/orchestra_panel_chief_tests.rs": NATIVE / "orchestra_panel_chief_tests.rs",
     "codex-rs/tui/src/chatwidget/tests/orchestra_panel_sets_tests.rs": NATIVE / "orchestra_panel_sets_tests.rs",
 }
 
@@ -287,8 +337,8 @@ def patched_source(tag=None):
     with (BUILD / "build.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if tag is None:
-            installed = installed_version()
-            tag = f"rust-v{installed}" if installed else TAG
+            versions = filter(None, (TAG.removeprefix("rust-v"), installed_version()))
+            tag = f"rust-v{max(versions, key=stable_version)}"
         source = BUILD / f"source-{tag}"
         if not source.exists():
             with TemporaryDirectory(dir=BUILD, prefix="clone-") as staging:
@@ -320,21 +370,46 @@ def run_panel_tests():
     print("Derleme önbelleği korundu. ./codex-orchestra --build bitince siler.")
 
 
+def script_host(tag, folder):
+    """Fetch the official program that runs the scripts of newer models. Codex looks for it next to itself.
+
+    Without it those models cannot run any command. It contains the V8 engine, which takes hours to
+    compile, and Orchestra changes nothing in it.
+    """
+    system = {"Darwin": "apple-darwin", "Linux": "unknown-linux-musl"}.get(platform.system())
+    machine = {"arm64": "aarch64"}.get(platform.machine(), platform.machine())
+    name = f"{SCRIPT_HOST}-{machine}-{system}"
+    archive, host = folder / f"{name}.tar.gz", folder / SCRIPT_HOST
+    subprocess.run(
+        ["curl", "-fsSL", "--retry", "2", "-o", archive, f"{RELEASES}/{tag}/{name}.tar.gz"], check=True,
+    )
+    try:
+        with tarfile.open(archive) as files, host.open("wb") as program:
+            shutil.copyfileobj(files.extractfile(name), program)
+    except (KeyError, tarfile.TarError) as error:
+        raise RuntimeError(f"{name} indirilen arşivden çıkarılamadı. {error}") from error
+    host.chmod(0o755)
+    subprocess.run([host, "--help"], stdout=subprocess.DEVNULL, timeout=10, check=True)
+    return host
+
+
 def build(tag=None):
     with patched_source(tag) as (tag, cargo, cargo_env, workspace):
         target = BUILD / "target"
-        subprocess.run(
-            [cargo, "build", "--locked", "--release", "--target-dir", target,
-             "-p", "codex-cli", "--bin", "codex"],
-            cwd=workspace,
-            env=cargo_env,
-            check=True,
-        )
         with TemporaryDirectory(dir=BUILD, prefix="install-") as staging:
+            host = script_host(tag, Path(staging))  # Before the compiler, which takes much longer.
+            subprocess.run(
+                [cargo, "build", "--locked", "--release", "--target-dir", target,
+                 "-p", "codex-cli", "--bin", "codex"],
+                cwd=workspace,
+                env=cargo_env,
+                check=True,
+            )
             binary = Path(staging) / "codex"
             shutil.copy2(target / "release" / "codex", binary)
             if binary_version(binary) != tag.removeprefix("rust-v"):
                 raise RuntimeError(f"Derlenen Codex, beklenen {tag} sürümünü bildirmedi.")
+            host.replace(BINARY.with_name(SCRIPT_HOST))
             binary.replace(BINARY)
         cleanup_build_artifacts(BUILD)
     print(f"Kuruldu. {BINARY}", flush=True)

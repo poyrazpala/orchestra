@@ -334,7 +334,7 @@ fn expand_tilde(raw: &str, home: Option<&Path>) -> Result<PathBuf, String> {
     Ok(PathBuf::from(raw))
 }
 
-fn resolve_orkestra_home() -> Result<PathBuf, String> {
+pub(super) fn resolve_orkestra_home() -> Result<PathBuf, String> {
     let home_dir = std::env::var_os("HOME")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from);

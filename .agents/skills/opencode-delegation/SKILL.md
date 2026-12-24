@@ -1,11 +1,11 @@
 ---
 name: opencode-delegation
-description: Use when running in Codex or Antigravity (agy) and the user or an active Orchestra execution assignment asks to delegate an implementation or editing task to a specific OpenCode model through opencode run.
+description: Use when running in Codex or Antigravity (agy) and the user asks to delegate a single implementation or editing task to a specific OpenCode model through opencode run. Not for the execution role of an active Orchestra, which `orkestra agent` reaches.
 ---
 
 # Delegate execution tasks to OpenCode
 
-Use the official OpenCode CLI (`opencode run`) as a scoped execution subagent from either **Codex** or **Antigravity (`agy`)**. An explicit OpenCode request, invocation of this skill, or an active Orchestra `execution` role assignment targeting `opencode` authorizes the stated delegation within the supplied scope. Keep provider credentials in OpenCode's native configuration.
+Use the official OpenCode CLI (`opencode run`) as a scoped execution subagent from either **Codex** or **Antigravity (`agy`)**. An explicit OpenCode request or invocation of this skill authorizes the stated delegation within the supplied scope. For the `execution` role of an active Orchestra run `orkestra agent execution 'message' --write` instead: it keeps one session per role. Keep provider credentials in OpenCode's native configuration.
 
 1. Define the scoped implementation task (`execution`), target workspace path, files to modify, and expected verification or output summary. Exclude unrelated secrets and data.
 2. Locate `opencode` on `PATH` (or check `/opt/homebrew/bin/opencode`, `~/.opencode/bin/opencode`, `~/.local/bin/opencode`). Inspect available models with the Orchestra checkout's `orkestra models opencode` (or `opencode models`). In Orchestra, OpenCode is dedicated to `execution` and its models do not accept a reasoning effort parameter.
