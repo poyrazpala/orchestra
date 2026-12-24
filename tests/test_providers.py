@@ -10,7 +10,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-import providers
+from core import providers
 
 
 class ProviderCase(unittest.TestCase):

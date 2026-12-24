@@ -24,7 +24,7 @@ class PackageLayout(unittest.TestCase):
         for document in DOCUMENTS:
             text = document.read_text(encoding="utf-8")
             targets = [document.parent / link for link in re.findall(r"\]\((?!https?:|#)([^)#\s]+)", text)]
-            targets += [ROOT / path for path in re.findall(r"`((?:\.agents|native|benchmark|tests)/[\w./-]+)`", text)]
+            targets += [ROOT / path for path in re.findall(r"`((?:\.agents|core|hooks|native|benchmark|tests)/[\w./-]+)`", text)]
             missing += [f"{document.relative_to(ROOT)}: {target}" for target in targets if not target.exists()]
         self.assertEqual(missing, [])
 

@@ -26,7 +26,7 @@ _LIVE_PREFIXES = tuple({f"{path}{os.sep}" for live in LIVE_DIRS for path in (liv
 REMOTE_GIT = {"clone", "fetch", "pull", "push", "ls-remote"}
 VIOLATIONS = []
 
-if {"providers", "benchmark"} & set(sys.modules):
+if {"core", "hooks", "benchmark"} & set(sys.modules):
     raise RuntimeError("`import tests` must come before any Orchestra import.")
 
 SANDBOX = Path(tempfile.mkdtemp(prefix="orchestra-tests-")).resolve()

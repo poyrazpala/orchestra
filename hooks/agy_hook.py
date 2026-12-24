@@ -16,6 +16,7 @@ import sys
 from tempfile import NamedTemporaryFile
 
 
+ROOT = Path(__file__).resolve().parents[1]
 NAME = "orkestra-model-pause"
 # Antigravity adds this sentence below the user's message. A new chat starts with "from None to".
 SWITCH = re.compile(r"The user changed setting `Model Selection` from (?!None to )")
@@ -71,7 +72,7 @@ def chat_folder(host, chat):
 
 def chief_rules():
     """How a Chief works. The Codex panel is built with the same file."""
-    return (Path(__file__).resolve().parent / "native/orchestra_chief_rules.md").read_text(encoding="utf-8").strip()
+    return (ROOT / "native/orchestra_chief_rules.md").read_text(encoding="utf-8").strip()
 
 
 def agent_name(selection):
@@ -144,7 +145,7 @@ def newest_message(transcript):
 def lead(roles, event, transcript, request):
     """Tell the chat once that it is the Chief, or have it pass every message on to the Chief's own session."""
     chief = roles.get("chief") or roles.get("chef")
-    command = shlex.quote(str(Path(__file__).resolve().parent / "orkestra"))
+    command = shlex.quote(str(ROOT / "orkestra"))
     here = not chief or (chief["provider"] == "antigravity" and chat_runs(chief))
     if here:
         text = CHIEF.format(agents=roster(roles), rules=chief_rules(), command=command, outside=OUTSIDE)

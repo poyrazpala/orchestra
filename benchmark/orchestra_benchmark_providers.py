@@ -15,7 +15,7 @@ import tempfile
 import time
 from typing import Any
 
-import providers
+from core import providers
 from benchmark.orchestra_benchmark import (
     BenchmarkValidationError,
     CandidateSpec,

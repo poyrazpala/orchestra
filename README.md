@@ -112,6 +112,8 @@ On both Codex and Antigravity (`agy`), switching to a single model with `/model`
 ./orkestra hook remove
 ```
 
+The entry holds the full path of `hooks/agy_hook.py`. Run `./orkestra hook install` again after you move the checkout or update from a version that kept `agy_hook.py` in the root folder.
+
 ### Role Benchmarks & Saved Model Sets
 
 Use `./benchmark/orchestra-benchmark` (or `python3 -m benchmark`) to compare up to 3 candidate models per role (`chief`, `reasoning`, `execution`, `debugging`, and `testing`) across 3 synthetic read-only fixtures (requiring at least 2/3 correct answers to qualify) and save derived **Kalite**, **Token**, **Ekonomik**, and **Optimize** sets to `$ORKESTRA_HOME/benchmark-results.json` (default `~/.orkestra/benchmark-results.json`):

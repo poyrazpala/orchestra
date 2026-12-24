@@ -237,8 +237,8 @@ class BenchmarkProviderValidationTests(unittest.TestCase):
             return _FakeProcess(stdout=json.dumps({"status": "SUCCESS", "response": "ok"}))
 
         adapter = bp.ProviderBenchmarkAdapter(popen_factory=fake_popen)
-        with patch("providers.model_options", side_effect=_sample_catalog) as mock_models, \
-                patch("providers._executable", return_value="/fake/agy") as mock_exec:
+        with patch("core.providers.model_options", side_effect=_sample_catalog) as mock_models, \
+                patch("core.providers._executable", return_value="/fake/agy") as mock_exec:
             resp = adapter.run_case(
                 "execution",
                 CandidateSpec("antigravity", "gemini-4-neon-high"),

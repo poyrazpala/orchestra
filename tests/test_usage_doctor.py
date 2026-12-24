@@ -11,8 +11,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-import doctor
-import usage
+from core import doctor, usage
 
 
 CODEX = {"provider": "codex", "model": "gpt-a", "effort": "high"}

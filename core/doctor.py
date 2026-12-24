@@ -5,13 +5,13 @@ from pathlib import Path
 import re
 import shutil
 
-import agy_hook
-from providers import (_antigravity_model_entries, _executable, _invoke, _resolve_antigravity_model, list_models,
-                       model_options)
-import usage
+from core import usage
+from core.providers import (_antigravity_model_entries, _executable, _invoke, _resolve_antigravity_model, list_models,
+                            model_options)
+from hooks import agy_hook
 
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 PANEL = ROOT / ".orkestra/native/codex"
 SCRIPT_HOST = "codex-code-mode-host"
 OK, WARNING, PROBLEM = "✓", "!", "✗"

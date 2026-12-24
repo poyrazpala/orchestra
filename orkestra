@@ -10,11 +10,9 @@ import signal
 import sys
 from tempfile import NamedTemporaryFile, mkdtemp
 
-import agy_hook
-import agents
-import doctor
-from providers import Session, cancel, list_models, model_options, run_task
-import usage
+from core import agents, doctor, usage
+from core.providers import Session, cancel, list_models, model_options, run_task
+from hooks import agy_hook
 
 
 PROVIDERS = ("codex", "antigravity", "opencode")

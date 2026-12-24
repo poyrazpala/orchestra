@@ -13,7 +13,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-import agents
+from core import agents
 
 
 ROOT = Path(__file__).resolve().parents[1]

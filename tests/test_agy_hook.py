@@ -62,7 +62,7 @@ class HookCase(unittest.TestCase):
             self.transcript.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows))
         event = {"conversationId": "c", "rootConversationId": "c", "transcriptPath": str(self.transcript),
                  "invocationNum": 0, "hookEventName": "PreInvocation", **event}
-        result = subprocess.run([sys.executable, "-I", "-S", str(ROOT / "agy_hook.py")], env=self.env, text=True,
+        result = subprocess.run([sys.executable, "-I", "-S", str(ROOT / "hooks/agy_hook.py")], env=self.env, text=True,
                                 input=json.dumps(event) if raw is None else raw, capture_output=True, timeout=20)
         self.assertEqual((result.returncode, result.stderr), (0, ""))
         return json.loads(result.stdout)
@@ -373,9 +373,9 @@ class Registration(HookCase):
     def test_registered_command_works_from_any_folder_and_an_unusual_path(self):
         copy = self.home / "it's a \"copy\" $HOME"
         copy.mkdir()
-        for name in ("orkestra", "providers.py", "agy_hook.py", "agents.py", "usage.py", "doctor.py"):
-            shutil.copy2(ROOT / name, copy / name)
-        shutil.copytree(ROOT / "native", copy / "native")
+        shutil.copy2(ROOT / "orkestra", copy / "orkestra")
+        for name in ("core", "hooks", "native"):
+            shutil.copytree(ROOT / name, copy / name)
         self.activate()
         result = subprocess.run([sys.executable, str(copy / "orkestra"), "hook", "install"], env=self.env,
                                 text=True, capture_output=True, timeout=20)

@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import providers
+from core import providers
 
 
 class ModelOptionsTests(unittest.TestCase):
@@ -33,8 +33,8 @@ class ModelOptionsTests(unittest.TestCase):
                                "supported_reasoning_levels": [{"effort": "low"}]}]}
         result = CompletedProcess(["codex"], 0, json.dumps(bundled), "")
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, CODEX_HOME=tmp), \
-                patch("providers._executable", return_value="codex"), \
-                patch("providers._invoke", return_value=result):
+                patch("core.providers._executable", return_value="codex"), \
+                patch("core.providers._invoke", return_value=result):
             (Path(tmp) / "models_cache.json").write_text("corrupt")
             self.assertEqual(providers.model_options("codex"),
                              [{"model": "bundled", "efforts": ["low"]}])
@@ -42,8 +42,8 @@ class ModelOptionsTests(unittest.TestCase):
     def test_antigravity_reads_slugs_from_plain_and_bulleted_catalog_entries(self):
         result = CompletedProcess(["agy"], 0, "Available models:\nGemini (gemini-test)\n"
                                   "- Gemini Pro (Preview) (gemini-pro-v2)\n", "")
-        with patch("providers._executable", return_value="agy"), \
-                patch("providers._invoke", return_value=result):
+        with patch("core.providers._executable", return_value="agy"), \
+                patch("core.providers._invoke", return_value=result):
             self.assertEqual(providers.model_options("antigravity"), [
                 {"model": "gemini-test", "efforts": ["low", "medium", "high", "xhigh", "max"]},
                 {"model": "gemini-pro-v2", "efforts": ["low", "medium", "high", "xhigh", "max"]},
@@ -51,16 +51,16 @@ class ModelOptionsTests(unittest.TestCase):
 
     def test_unreadable_antigravity_catalog_reports_error(self):
         result = CompletedProcess(["agy"], 0, "No models available", "")
-        with patch("providers._executable", return_value="agy"), \
-                patch("providers._invoke", return_value=result):
+        with patch("core.providers._executable", return_value="agy"), \
+                patch("core.providers._invoke", return_value=result):
             with self.assertRaisesRegex(RuntimeError, "Antigravity"):
                 providers.model_options("antigravity")
 
     def test_antigravity_picker_lists_pinned_variants_without_an_effort_prompt(self):
         result = CompletedProcess(["agy"], 0, "gemini-4-neon-high  Gemini 4 Neon (High)\n"
                                   "Claude Sonnet 5.5 (Low)\nOrchestrator (Argon)\n", "")
-        with patch("providers._executable", return_value="agy"), \
-                patch("providers._invoke", return_value=result):
+        with patch("core.providers._executable", return_value="agy"), \
+                patch("core.providers._invoke", return_value=result):
             self.assertEqual(providers.model_options("antigravity"), [
                 {"model": "gemini-4-neon-high", "efforts": []},
                 {"model": "Claude Sonnet 5.5 (Low)", "efforts": []},
@@ -74,8 +74,8 @@ class ModelOptionsTests(unittest.TestCase):
             "opencode/big-pickle\nopencode/deepseek-v4.1-flash-free\nopencode/big-pickle\n",
             "",
         )
-        with patch("providers._executable", return_value="opencode"), \
-                patch("providers._invoke", return_value=result):
+        with patch("core.providers._executable", return_value="opencode"), \
+                patch("core.providers._invoke", return_value=result):
             self.assertEqual(providers.model_options("opencode"), [
                 {"model": "opencode/big-pickle", "efforts": []},
                 {"model": "opencode/deepseek-v4.1-flash-free", "efforts": []},
@@ -87,7 +87,7 @@ class ModelOptionsTests(unittest.TestCase):
 
     def test_unreadable_opencode_catalog_reports_error(self):
         result = CompletedProcess(["opencode"], 0, "No models available", "")
-        with patch("providers._executable", return_value="opencode"), \
-                patch("providers._invoke", return_value=result):
+        with patch("core.providers._executable", return_value="opencode"), \
+                patch("core.providers._invoke", return_value=result):
             with self.assertRaisesRegex(RuntimeError, "OpenCode"):
                 providers.model_options("opencode")

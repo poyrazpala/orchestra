@@ -20,9 +20,9 @@ import sys
 import threading
 import time
 
-from agy_hook import agent_name, chat_folder, chief_rules, roster
-from providers import CATALOG_TIMEOUT, Session, _invoke, cancel, cancelled, run_task
-import usage
+from core import usage
+from core.providers import CATALOG_TIMEOUT, Session, _invoke, cancel, cancelled, run_task
+from hooks.agy_hook import agent_name, chat_folder, chief_rules, roster
 
 
 CHAT_VARIABLES = {"codex": "CODEX_THREAD_ID", "antigravity": "ANTIGRAVITY_ROOT_CONVERSATION_ID"}

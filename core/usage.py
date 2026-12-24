@@ -11,8 +11,8 @@ from pathlib import Path
 import re
 import time
 
-from agy_hook import orkestra_home
-from providers import CATALOG_TIMEOUT, _executable, _invoke, _json_events
+from core.providers import CATALOG_TIMEOUT, _executable, _invoke, _json_events
+from hooks.agy_hook import orkestra_home
 
 
 TOKENS = ("input", "cached", "output")

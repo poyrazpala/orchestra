@@ -49,8 +49,8 @@ class SourceRules(unittest.TestCase):
     """Constructs that could hide a way in. A new use has to be added here on purpose."""
 
     def test_every_program_is_checked(self):
-        self.assertLessEqual({"orkestra", "codex-orchestra", "providers.py", "agy_hook.py", "agents.py", "usage.py", "doctor.py",
-                              "benchmark/orchestra-benchmark", "benchmark/orchestra_benchmark.py"}, set(CODE))
+        self.assertLessEqual({"orkestra", "codex-orchestra", "core/providers.py", "core/agents.py", "core/usage.py", "core/doctor.py",
+                              "hooks/agy_hook.py", "benchmark/orchestra-benchmark", "benchmark/orchestra_benchmark.py"}, set(CODE))
         self.assertIn("native/orchestra_panel.rs", RUST)
 
     def test_programs_are_started_and_stopped_only_in_known_places(self):
@@ -62,7 +62,7 @@ class SourceRules(unittest.TestCase):
         self.assertEqual({(name, used) for name, tree in CODE.items() for used in mentions(tree) if risky.fullmatch(used)}, {
             ("codex-orchestra", "os.execv"), ("codex-orchestra", "subprocess.Popen"),
             ("codex-orchestra", "subprocess.check_output"), ("codex-orchestra", "subprocess.run"),
-            ("providers.py", "subprocess.Popen"), ("providers.py", "subprocess.run"), ("providers.py", "os.kill"),
+            ("core/providers.py", "subprocess.Popen"), ("core/providers.py", "subprocess.run"), ("core/providers.py", "os.kill"),
             ("benchmark/orchestra_benchmark_providers.py", "subprocess.Popen"),
             ("benchmark/orchestra_benchmark_providers.py", "os.killpg"),
             # Reads a field whose name is written next to it.
@@ -75,8 +75,7 @@ class SourceRules(unittest.TestCase):
                    "socketserver", "asyncio", "webbrowser"}
         hidden_code = {"pickle", "marshal", "shelve", "ctypes", "code", "codeop", "pty", "base64", "binascii", "codecs",
                        "zlib", "gzip", "bz2", "lzma", "zipimport"}
-        allowed = (sys.stdlib_module_names - network - hidden_code) | {"providers", "agy_hook", "agents", "usage", "doctor",
-                                                                         "benchmark"}
+        allowed = (sys.stdlib_module_names - network - hidden_code) | {"core", "hooks", "benchmark"}
         found = set()
         for name, tree in CODE.items():
             for node in ast.walk(tree):
@@ -179,7 +178,7 @@ class Isolation(unittest.TestCase):
         self.assertFalse(Path(stderr.strip()).exists())
 
     def test_importing_the_program_before_the_guard_is_an_error(self):
-        result = subprocess.run([sys.executable, "-c", "import providers, tests"], cwd=ROOT, capture_output=True, text=True)
+        result = subprocess.run([sys.executable, "-c", "from core import providers; import tests"], cwd=ROOT, capture_output=True, text=True)
         self.assertIn("must come before", result.stderr)
 
     def test_every_test_file_is_isolated_first(self):
