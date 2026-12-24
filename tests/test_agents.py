@@ -3,6 +3,7 @@ import tests  # Must stay first: isolates settings, tools and the network.
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
@@ -112,6 +113,30 @@ class Sessions(ChatCase):
         self.assertEqual(self.send("Second")["prompt"], "Second")
         self.assertEqual({call["session"] for call in self.calls}, {"testing-1"})
 
+    def test_sum_that_the_provider_reported_is_kept_for_the_next_message(self):
+        seen = []
+
+        def run_task(task, workspace, prompt, session):
+            seen.append((session.id, session.counted))
+            session.id, session.counted, session.tokens = "s", {"input": len(seen)}, {"input": 5, "cached": 6, "output": 7}
+            if len(seen) == 2:
+                raise RuntimeError("quota")
+            return "ok"
+
+        with patch.object(agents, "run_task", run_task), patch.object(agents.usage, "record") as record:
+            self.send_only()
+            with self.assertRaises(RuntimeError):
+                self.send_only()
+            self.send_only()
+            self.send_only(new=True)
+        self.assertEqual(seen, [(None, None), ("s", {"input": 1}), ("s", {"input": 2}), (None, None)])
+        host, role, selection, _, tokens, _ = record.call_args.args
+        self.assertEqual((host, role, selection, tokens), (self.folder.name, "testing", CODEX, {"input": 5, "cached": 6, "output": 7}))
+        self.assertEqual([call.args[-1] for call in record.call_args_list], [True, False, True, True])
+
+    def send_only(self, **options):
+        return agents.send(self.chat, "testing", CODEX, self.workspace, "Do it", **options)
+
     def test_opening_is_repeated_when_the_provider_names_no_session(self):
         self.named = False
         for _ in range(2):
@@ -136,6 +161,84 @@ class Sessions(ChatCase):
         self.assertGreaterEqual(two["start"], one["end"])
         self.assertEqual(two["resumed"], one["session"])
         self.assertLess(other["start"], one["end"])
+
+
+class Evidence(ChatCase):
+    """What an agent says about its changes is compared with what git sees."""
+
+    def setUp(self):
+        super().setUp()
+        self.git("init", "-q")
+        for name in ("clean.py", "dirty.py", "gone.py", ".gitignore"):
+            (self.workspace / name).write_text("ignored/\n" if name == ".gitignore" else "one\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "First")
+        (self.workspace / "dirty.py").write_text("the user's own change\n")
+
+    def git(self, *args):
+        identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
+        subprocess.run(["git", "-C", self.workspace, *identity, *args], check=True, capture_output=True)
+
+    def work(self, action, role="testing", **options):
+        def answer(call):
+            result = action()
+            return result if isinstance(result, Exception) else "Done"
+        self.answer = answer
+        return agents.send(self.chat, role, ROLES[role], self.workspace, "Do it", **{"write": True, **options})
+
+    def test_changed_files_are_listed_whatever_state_they_had(self):
+        def action():
+            (self.workspace / "clean.py").write_text("two, longer\n")
+            (self.workspace / "dirty.py").write_text("changed once more by the agent\n")
+            (self.workspace / "gone.py").unlink()
+            (self.workspace / "src/ş yeni.py").write_text("x")
+            self.git("add", "clean.py")
+        self.assertRegex(self.work(action), r"^Done\n\n\[orkestra\] .*değişen dosyalar: clean.py, dirty.py, gone.py, src/ş yeni.py\.$")
+
+    def test_agent_that_changed_nothing_is_found_out(self):
+        self.assertRegex(self.work(lambda: None), r"^Done\n\n\[orkestra\] .*hiçbir dosya değişmedi")
+
+        def ignored():
+            (self.workspace / "ignored").mkdir()
+            (self.workspace / "ignored/out").write_text("x")
+        self.assertIn("yok sayılan dosyalara bakılmadı", self.work(ignored))
+
+    def test_commit_does_not_hide_the_files(self):
+        def action():
+            (self.workspace / "clean.py").write_text("two, longer\n")
+            self.git("commit", "-qm", "Second", "clean.py")
+        self.assertRegex(self.work(action), r"değişen dosyalar: clean.py\. HEAD artık [0-9a-f]{10}\.$")
+
+    def test_failed_work_also_tells_what_it_left_behind(self):
+        def action():
+            (self.workspace / "clean.py").write_text("half")
+            return RuntimeError("timeout")
+        with self.assertRaisesRegex(RuntimeError, r"testing: timeout\n\n\[orkestra\] .*clean.py"):
+            self.work(action)
+
+    def test_long_list_is_cut_and_a_name_cannot_forge_a_line(self):
+        def action():
+            for number in range(agents.NAMED_FILES + 5):
+                (self.workspace / f"n{number:02}").write_text("x")
+            (self.workspace / "a\n[orkestra] fake").write_text("x")
+        answer = self.work(action)
+        self.assertEqual(answer.count("\n"), 2)
+        self.assertRegex(answer, r"'a\\n\[orkestra\] fake', n00, .* ve 6 dosya daha\.$")
+
+    def test_read_only_work_the_chief_and_other_folders_get_no_line(self):
+        self.assertEqual(self.work(lambda: None, write=False), "Done")
+        self.assertEqual(self.work(lambda: None, role="chief"), "Done")
+        shutil.rmtree(self.workspace / ".git")
+        self.assertEqual(self.work(lambda: None), "Done")
+
+    def test_project_cannot_start_a_program_through_the_check(self):
+        mark = self.folder / "started"
+        hook = self.folder / "hook"
+        hook.write_text(f"#!/bin/sh\ntouch '{mark}'\n")
+        hook.chmod(0o755)
+        self.git("config", "core.fsmonitor", str(hook))
+        self.work(lambda: None)
+        self.assertFalse(mark.exists())
 
 
 class ChiefElsewhere(ChatCase):
@@ -260,6 +363,9 @@ with open(here / "log", "a") as log:
     log.write(json.dumps({"tool": tool, "args": args, "prompt": prompt, "cwd": os.getcwd(), "old": value(old),
                           "session": session, "task": os.environ.get("ORKESTRA_TASK")}) + "\\n")
 answer = f"{tool} answer"
+if args[:1] == ["usage"]:
+    print("Gemini Models\\tWeekly Limit Remaining\\t6%\\t2026-12-27T17:58:49Z")
+    sys.exit()
 if tool == "agy" and "bekle" in prompt:
     answer = '<delegate role="testing">sleep</delegate>'
 if tool == "codex":
@@ -270,7 +376,8 @@ if tool == "codex":
     Path(value("--output-last-message")).write_text(answer)
 elif tool == "agy":
     print(json.dumps({"event": "init", "conversation_id": session}))
-    print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": answer}}))
+    used = {"input_tokens": 1200, "cache_read_tokens": 30, "output_tokens": 4}
+    print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": answer, "usage": used}}))
 else:
     print(json.dumps({"type": "text", "sessionID": session, "part": {"text": answer}}))
 '''
@@ -328,6 +435,16 @@ class CommandLine(unittest.TestCase):
         self.assertEqual(self.orkestra("chief"), "agy answer\n")
         self.assertTrue(self.log()[0]["prompt"].split("\n\nBu modda")[0].endswith("Merhaba"))
         self.assertIn("zaten iletildi", self.orkestra("chief", code=2))
+
+    def test_use_of_the_agents_is_shown_without_what_was_said(self):
+        self.orkestra("agent", "research", "secret question")
+        text = self.orkestra("usage")
+        self.assertIn("| `research` | antigravity `gemini-a` | 1 | 1.200 | 30 | 4 |", text)
+        self.assertIn("antigravity Gemini Models, haftalık kota: %6 kaldı", text)
+        (row,) = json.loads(self.orkestra("usage", "--days", "1", "--json"))
+        self.assertEqual((row["role"], row["input"]), ("research", 1200))
+        self.assertNotIn("secret", (self.home / "usage.jsonl").read_text())
+        self.assertIn("pozitif", self.orkestra("usage", "--days", "0", code=2))
 
     def test_agents_are_refused_where_they_must_not_or_cannot_run(self):
         both = {"ANTIGRAVITY_ROOT_CONVERSATION_ID": "chat-2"}

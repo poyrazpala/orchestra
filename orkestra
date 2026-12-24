@@ -12,7 +12,9 @@ from tempfile import NamedTemporaryFile, mkdtemp
 
 import agy_hook
 import agents
+import doctor
 from providers import Session, cancel, list_models, model_options, run_task
+import usage
 
 
 PROVIDERS = ("codex", "antigravity", "opencode")
@@ -225,6 +227,18 @@ def handle_agent_command(args):
         require(text_field(args.message), "Mesaj boş olamaz.")
         print(agents.send(chat, role, state["roles"][role], workspace, args.message, **options))
     return 0
+
+
+def handle_doctor_command():
+    profiles = {}
+    for tool, load in (("codex", load_codex_profile), ("antigravity", lambda: load_agy_profile(agy_profile_path()))):
+        try:
+            profiles[tool] = load()
+        except (OSError, ValueError) as error:
+            profiles[tool] = error
+    text, works = doctor.report(profiles)
+    print(text)
+    return 0 if works else 1
 
 
 def validate(data, plan_path):
@@ -624,6 +638,10 @@ def main():
         sub.add_argument("--workspace", type=Path, default=Path.cwd(), help="Çalışma dizini.")
     hook = commands.add_parser("hook", help="Antigravity sohbetini Chief'e bağlayan ve /model seçilince duraklatan kancayı yönet.")
     hook.add_argument("action", choices=("install", "remove"))
+    used = commands.add_parser("usage", help="Rollerin token harcamasını ve kalan kotaları göster. Model çağırmaz.")
+    used.add_argument("--days", type=int, default=7, metavar="GÜN", help="Kaç günün toplanacağı (varsayılan 7).")
+    used.add_argument("--json", action="store_true", help="Yalnız harcamayı JSON olarak göster.")
+    commands.add_parser("doctor", help="Kurulumu, rolleri, modelleri ve kotaları denetle. Model çağırmaz.")
     for sub in roles_sub.choices.values():
         sub.add_argument("--file", type=Path, default=argparse.SUPPRESS, help="Profil JSON dosya yolu.")
         sub.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Çıktıyı JSON olarak göster.")
@@ -639,6 +657,12 @@ def main():
         return handle_roles_command(args)
     if args.command in ("agent", "chief"):
         return handle_agent_command(args)
+    if args.command == "usage":
+        require(positive_number(args.days), "Gün sayısı pozitif olmalı.")
+        print(json.dumps(usage.summary(args.days), ensure_ascii=False) if args.json else usage.report(args.days))
+        return 0
+    if args.command == "doctor":
+        return handle_doctor_command()
     if args.command == "hook":
         if args.action == "install":
             agy_hook.install()

@@ -63,6 +63,24 @@ Two commands carry the messages. The models run them inside a Codex or Antigravi
 - Esc stops these commands and every agent they started. Their sessions stay open, so your next message continues the work. Native Codex subagents keep working after Esc, as they do without Orchestra. In Antigravity a command that runs longer than ten seconds becomes a background task, which you stop with `/tasks`.
 - The sessions are recorded under `~/.orkestra/chats/` and forgotten after 30 days without use.
 
+Two safeguards do not depend on what an agent says or remembers:
+
+- **Changed files are measured.** After every `--write` message in a Git repository, Orchestra compares the project before and after and adds the changed files to the agent's answer, also when the agent failed halfway. The Chief sees at once when an agent reports an edit that never happened. Ignored files are not checked.
+- **Git commands that lose work are blocked.** Codex and Antigravity keep agents out of `.git` with their own sandbox. OpenCode has no sandbox, so Orchestra adds deny rules for commands such as `git reset --hard`, `git clean`, and a forced push to your own OpenCode settings. The rules read the text of a command: they stop a careless agent, not a script that hides the command.
+
+### Check the Installation, Usage, and Quotas
+
+```sh
+./orkestra doctor
+./orkestra usage --days 7
+```
+
+Neither command calls a model.
+
+- `doctor` checks the CLIs, the patched Codex and its `codex-code-mode-host`, the saved roles and whether their models are still offered, the Antigravity hook, the skill links, and the remaining quotas. It names a fix for each problem and exits with 1 if Orchestra cannot work.
+- `usage` adds up messages, tokens, and time per role and model, and shows the remaining Codex and Antigravity quotas. Add `--json` for the totals alone. It covers the messages sent with `agent` and `chief`. The open chat itself, native Codex subagents, and `orkestra run` are not included.
+- The counts come from `~/.orkestra/usage.jsonl`, which holds no message text. You can delete it at any time. The Codex quota is the one Codex noted after its last answer on this computer.
+
 ### Persistent Role Models & Provider Scope
 
 Choose a role, then pick a provider, model, and effort level. Model catalogs are read live from the installed `codex`, `agy`, and `opencode` CLIs:

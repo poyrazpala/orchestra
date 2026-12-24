@@ -1,0 +1,147 @@
+"""Check the installation and the connections of Orchestra. Nothing here calls a model or changes a file."""
+from concurrent.futures import ThreadPoolExecutor
+import os
+from pathlib import Path
+import re
+import shutil
+
+import agy_hook
+from providers import (_antigravity_model_entries, _executable, _invoke, _resolve_antigravity_model, list_models,
+                       model_options)
+import usage
+
+
+ROOT = Path(__file__).resolve().parent
+PANEL = ROOT / ".orkestra/native/codex"
+SCRIPT_HOST = "codex-code-mode-host"
+OK, WARNING, PROBLEM = "✓", "!", "✗"
+LOW_QUOTA = 10
+RESUME = {"codex": "Codex'te /orchestra yaz ve Kaydet'i seç.", "antigravity": "orkestra roles resume"}
+
+
+def check_tool(provider, used):
+    """Is the command there and does it start?"""
+    try:
+        path = _executable(provider)
+    except RuntimeError as error:
+        return [(PROBLEM, str(error), "Rollerin bu aracı kullanıyor. Kur veya rollere başka model ata.")] if used else []
+    result = _invoke([path, "--version"], timeout=20)
+    if result.returncode:
+        return [(PROBLEM, f"{provider} başlamıyor: {(result.stderr or result.stdout).strip()[-200:]}", path)]
+    return [(OK, f"{provider}: {result.stdout.strip().splitlines()[-1]}", "")]
+
+
+def _version(program):
+    """The version that a Codex program reports, as text and as numbers. None if it does not start."""
+    try:
+        found = re.search(r"(\d+)\.(\d+)\.(\d+)", _invoke([str(program), "--version"], timeout=20).stdout)
+    except RuntimeError:
+        return None
+    return found and (found[0], tuple(map(int, found.groups())))
+
+
+def check_panel():
+    """The Codex build with the panel, and the program that it needs next to itself."""
+    log = PANEL.with_name("update.log")
+    installed = _version(PANEL)
+    if not installed:
+        return [(PROBLEM, "Panelli Codex kurulu değil veya başlamıyor.", "./codex-orchestra --build")]
+    rows = [(OK, f"Panelli Codex {installed[0]}", "")]
+    if not os.access(PANEL.with_name(SCRIPT_HOST), os.X_OK):
+        rows.append((PROBLEM, f"{SCRIPT_HOST} eksik. Yeni modeller komut çalıştıramaz.", "./codex-orchestra --build"))
+    official = shutil.which("codex")
+    newer = official and _version(official)
+    if newer and newer[1] > installed[1]:
+        rows.append((WARNING, f"Resmî Codex daha yeni: {newer[0]}", "./codex-orchestra --update"))
+    if log.is_file() and log.stat().st_mtime > PANEL.stat().st_mtime:
+        last = (log.read_text(encoding="utf-8", errors="replace").strip().splitlines() or [""])[-1]
+        if last.startswith("Hata"):
+            rows.append((WARNING, "Son arka plan güncellemesi başarısız oldu.", str(log)))
+    return rows
+
+
+def check_profile(tool, state):
+    if isinstance(state, Exception):
+        return [(PROBLEM, f"{tool} rol kaydı okunamadı: {state}", "")]
+    if not state["roles"]:
+        return [(WARNING, f"{tool} rolleri atanmamış.", "/orchestra")]
+    if not state["active"]:
+        return [(WARNING, f"{tool} rolleri duraklatılmış ({len(state['roles'])} rol kayıtlı).", RESUME[tool])]
+    rows = [(OK, f"{tool} rolleri etkin ({len(state['roles'])} rol)", "")]
+    if tool == "antigravity" and not agy_hook.is_installed():
+        rows.append((PROBLEM, "agy kancası kurulu değil. Sohbet Chief'e bağlanmaz.", "orkestra hook install"))
+    return rows
+
+
+def check_models(provider, choices):
+    """Does the provider still offer every model that a role uses?"""
+    entries = _antigravity_model_entries(list_models(provider)) if provider == "antigravity" else None
+    efforts = {} if entries else {option["model"]: option["efforts"] for option in model_options(provider)}
+    rows = []
+    for tool, role, model, effort in choices:
+        problem = ""
+        if entries:
+            try:
+                _resolve_antigravity_model(model, effort, entries)
+            except RuntimeError as error:
+                problem = str(error)
+        elif model not in efforts:
+            problem = f"{model} artık {provider} kataloğunda yok."
+        elif effort and efforts[model] and effort not in efforts[model]:
+            problem = f"{model} {effort} eforunu desteklemiyor."
+        if problem:
+            rows.append((PROBLEM, f"{tool} {role}: {problem}", "/orchestra ile başka model seç."))
+    return rows or [(OK, f"{provider}: rollerin modelleri katalogda", "")]
+
+
+def check_skills():
+    rows = []
+    for skill in sorted(path.parent for path in (ROOT / ".agents/skills").glob("*/SKILL.md")):
+        link = Path.home() / ".agents/skills" / skill.name
+        if link.resolve() != skill:
+            state = "başka bir klasöre bağlı" if link.exists() else "bağlı değil"
+            rows.append((WARNING, f"{skill.name} skill'i {state}.", f"Beklenen bağlantı: {link} -> {skill}"))
+    return rows or [(OK, "Skill bağlantıları tamam", "")]
+
+
+def check_storage():
+    folder = agy_hook.orkestra_home()
+    while not folder.exists():
+        folder = folder.parent
+    return [] if os.access(folder, os.W_OK | os.X_OK) else [(PROBLEM, f"{folder} yazılamıyor. Oturumlar saklanamaz.", "")]
+
+
+def check_quota(provider):
+    return [(WARNING if row["left"] < LOW_QUOTA else OK, usage.quota_line(row), "") for row in usage.QUOTAS[provider]()]
+
+
+def report(profiles):
+    """Run every check and return the text and whether Orchestra can work.
+
+    `profiles` holds for each tool its saved roles, or the error that came up while reading them.
+    """
+    choices = [(tool, role, selection["provider"], selection["model"], selection.get("effort"))
+               for tool, state in profiles.items() if not isinstance(state, Exception)
+               for role, selection in state["roles"].items()]
+    used = {provider for _, _, provider, _, _ in choices}
+    checks = [*(("Araç", check_tool, provider, provider in used) for provider in ("codex", "antigravity", "opencode")),
+              ("Panel", check_panel),
+              *(("Roller", check_profile, tool, state) for tool, state in profiles.items()),
+              *(("Modeller", check_models, provider, [(tool, role, model, effort) for tool, role, its, model, effort in choices
+                                                      if its == provider]) for provider in sorted(used)),
+              ("Skill'ler", check_skills), ("Kayıt", check_storage),
+              *(("Kota", check_quota, provider) for provider in sorted(used & set(usage.QUOTAS)))]
+
+    def run(check):
+        title, function, *arguments = check
+        try:
+            return function(*arguments)
+        except Exception as error:  # One broken check must not hide the others.
+            return [(WARNING, f"{title} denetlenemedi ({' '.join(map(str, arguments[:1]))}): {error}".replace(" ()", ""), "")]
+
+    with ThreadPoolExecutor(len(checks)) as pool:
+        rows = [row for found in pool.map(run, checks) for row in found]
+    count = {state: sum(row[0] == state for row in rows) for state in (PROBLEM, WARNING)}
+    lines = [f"{state} {text}" + (f"\n    → {hint}" if hint else "") for state, text, hint in rows]
+    lines += ["", f"{count[PROBLEM]} sorun, {count[WARNING]} uyarı" if any(count.values()) else "Her şey yolunda"]
+    return "\n".join(lines), not count[PROBLEM]

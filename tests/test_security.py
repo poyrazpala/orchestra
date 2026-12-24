@@ -49,7 +49,7 @@ class SourceRules(unittest.TestCase):
     """Constructs that could hide a way in. A new use has to be added here on purpose."""
 
     def test_every_program_is_checked(self):
-        self.assertLessEqual({"orkestra", "codex-orchestra", "providers.py", "agy_hook.py", "agents.py",
+        self.assertLessEqual({"orkestra", "codex-orchestra", "providers.py", "agy_hook.py", "agents.py", "usage.py", "doctor.py",
                               "benchmark/orchestra-benchmark", "benchmark/orchestra_benchmark.py"}, set(CODE))
         self.assertIn("native/orchestra_panel.rs", RUST)
 
@@ -75,7 +75,8 @@ class SourceRules(unittest.TestCase):
                    "socketserver", "asyncio", "webbrowser"}
         hidden_code = {"pickle", "marshal", "shelve", "ctypes", "code", "codeop", "pty", "base64", "binascii", "codecs",
                        "zlib", "gzip", "bz2", "lzma", "zipimport"}
-        allowed = (sys.stdlib_module_names - network - hidden_code) | {"providers", "agy_hook", "agents", "benchmark"}
+        allowed = (sys.stdlib_module_names - network - hidden_code) | {"providers", "agy_hook", "agents", "usage", "doctor",
+                                                                         "benchmark"}
         found = set()
         for name, tree in CODE.items():
             for node in ast.walk(tree):

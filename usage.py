@@ -1,0 +1,132 @@
+"""What the agents have used and how much quota is left. Nothing here calls a model.
+
+Every message to an agent adds one line to usage.jsonl: when, which role and model, how long and how
+many tokens. The messages and the answers themselves are not written there.
+"""
+from contextlib import suppress
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import time
+
+from agy_hook import orkestra_home
+from providers import CATALOG_TIMEOUT, _executable, _invoke, _json_events
+
+
+TOKENS = ("input", "cached", "output")
+SESSIONS_READ = 5
+TAIL = 256 * 1024
+WINDOWS = {300: "5 saatlik", 10080: "haftalık"}
+AGY_LIMITS = {"weekly limit remaining": "haftalık", "five hour limit remaining": "5 saatlik"}
+
+
+def ledger():
+    return orkestra_home() / "usage.jsonl"
+
+
+def record(host, role, selection, seconds, tokens, done):
+    """Add one message. An answer must not get lost because this file cannot be written."""
+    entry = {"time": round(time.time()), "chat": host, "role": role, "provider": selection["provider"],
+             "model": selection["model"], "seconds": round(seconds), "done": done, **(tokens or {})}
+    with suppress(OSError):
+        ledger().parent.mkdir(parents=True, exist_ok=True)
+        with open(ledger(), "a", encoding="utf-8", opener=lambda path, flags: os.open(path, flags, 0o600)) as handle:
+            handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+
+def summary(days):
+    """The messages of the last days added up per role and model, the largest use first."""
+    try:
+        lines = ledger().read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return []
+    rows = {}
+    for entry in _json_events(lines):
+        with suppress(LookupError, TypeError):
+            if entry["time"] < time.time() - days * 24 * 60 * 60:
+                continue
+            key = entry["role"], entry["provider"], entry["model"]
+            row = rows.setdefault(key, {**dict(zip(("role", "provider", "model"), key)), "messages": 0, "failed": 0,
+                                        "uncounted": 0, "seconds": 0, **dict.fromkeys(TOKENS, 0)})
+            row["messages"] += 1
+            row["failed"] += not entry["done"]
+            row["uncounted"] += "input" not in entry
+            for name in ("seconds", *TOKENS):
+                row[name] += entry.get(name, 0)
+    return sorted(rows.values(), key=lambda row: row["input"] + row["output"], reverse=True)
+
+
+def codex_quota():
+    """The limits that Codex wrote down after its last answer on this computer."""
+    folder = Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex")) / "sessions"
+    newest = sorted(folder.rglob("*.jsonl"), key=lambda path: path.stat().st_mtime)[-SESSIONS_READ:]
+    found = []
+    for path in newest:
+        with path.open("rb") as handle:
+            handle.seek(max(0, path.stat().st_size - TAIL))
+            for event in _json_events(handle.read().decode("utf-8", "replace")):
+                payload = event.get("payload")
+                if isinstance(payload, dict) and payload.get("type") == "token_count" and payload.get("rate_limits"):
+                    found.append((event["timestamp"], payload["rate_limits"]))
+    if not found:
+        return []
+    limits = max(found, key=lambda item: item[0])[1]
+    rows = []
+    for limit in filter(None, (limits.get("primary"), limits.get("secondary"))):
+        over = limit["resets_at"] <= time.time()  # The window has ended since then and a new one is unused.
+        minutes = limit["window_minutes"]
+        rows.append({"provider": "codex", "name": WINDOWS.get(minutes, f"{minutes} dakikalık"),
+                     "left": 100 if over else round(100 - limit["used_percent"]),
+                     "resets": None if over else limit["resets_at"]})
+    return rows
+
+
+def antigravity_quota():
+    result = _invoke([_executable("antigravity"), "usage"], timeout=CATALOG_TIMEOUT)
+    rows = []
+    for line in result.stdout.splitlines():
+        models, limit, left, resets = [*re.split(r"\t| {2,}", line.strip()), "", "", "", ""][:4]
+        if re.fullmatch(r"\d+%", left):
+            when = datetime.fromisoformat(resets.replace("Z", "+00:00")).timestamp() if resets else None
+            rows.append({"provider": "antigravity", "name": f"{models}, {AGY_LIMITS.get(limit.lower(), limit)}",
+                         "left": int(left[:-1]), "resets": when})
+    if not rows:
+        raise RuntimeError("agy usage kota bilgisi vermedi.")
+    return rows
+
+
+QUOTAS = {"codex": codex_quota, "antigravity": antigravity_quota}
+
+
+def quota_line(row):
+    until = f", {datetime.fromtimestamp(row['resets']):%d.%m %H:%M} yenilenir" if row["resets"] else ""
+    return f"{row['provider']} {row['name']} kota: %{row['left']} kaldı{until}"
+
+
+def _count(number):
+    return f"{number:,}".replace(",", ".")
+
+
+def report(days):
+    """The summary and the quotas as text for the terminal and the chat."""
+    rows = summary(days)
+    lines = [f"Son {days} günde rollerin harcaması", ""]
+    if rows:
+        lines += ["| Rol | Model | Mesaj | Yeni girdi | Önbellekten | Çıktı | Süre |", "| --- | --- | ---: | ---: | ---: | ---: | ---: |"]
+        for row in rows:
+            failed = f" ({row['failed']} hatalı)" if row["failed"] else ""
+            lines.append(f"| `{row['role']}` | {row['provider']} `{row['model']}` | {row['messages']}{failed} | "
+                         + " | ".join(_count(row[name]) for name in TOKENS) + f" | {row['seconds'] // 60} dk {row['seconds'] % 60} sn |")
+        if uncounted := sum(row["uncounted"] for row in rows):
+            lines += ["", f"{uncounted} mesajın token sayısı bilinmiyor ve toplama girmedi."]
+    else:
+        lines.append("Kayıt yok.")
+    lines += ["", "Açık sohbetin kendisi ve Codex'in kendi alt ajanları bu tabloda yoktur.", ""]
+    for provider, quota in QUOTAS.items():
+        try:
+            lines += [quota_line(row) for row in quota()] or [f"{provider} kota: bilgi yok"]
+        except (OSError, RuntimeError, ValueError, LookupError, TypeError) as error:
+            lines.append(f"{provider} kota: okunamadı ({error})")
+    return "\n".join(lines)

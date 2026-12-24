@@ -373,7 +373,7 @@ class Registration(HookCase):
     def test_registered_command_works_from_any_folder_and_an_unusual_path(self):
         copy = self.home / "it's a \"copy\" $HOME"
         copy.mkdir()
-        for name in ("orkestra", "providers.py", "agy_hook.py", "agents.py"):
+        for name in ("orkestra", "providers.py", "agy_hook.py", "agents.py", "usage.py", "doctor.py"):
             shutil.copy2(ROOT / name, copy / name)
         shutil.copytree(ROOT / "native", copy / "native")
         self.activate()

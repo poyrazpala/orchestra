@@ -34,6 +34,10 @@ Every role keeps one session per chat, so a follow-up costs no new start:
 
 Run both commands outside the sandbox, since they need the network and the provider's sign-in. They can take minutes: wait for the end and do not send the same message twice. Do not use the delegation skills, `codex exec`, `agy -p`, or `opencode run` for assigned roles, because each of those calls starts a new session.
 
+After a `--write` message the answer ends with an `[orkestra]` line that names the files Git saw changing. It is measured, not written by the agent: when it contradicts the agent's report, trust the line and ask the agent about it.
+
+When the user asks what the roles have used or how much quota is left, run `orkestra usage`. When something in Orchestra does not work, run `orkestra doctor` first. Neither calls a model.
+
 ## Computer Use
 
 Use `computer_use` only when the selected provider session (Codex or Antigravity) has an interactive UI tool. Sequence all work on the same screen and verify the outcome in the interface before reporting completion. Codex CLI plans require a successful call to the `cua_repl` MCP `js` tool and a verified result; Antigravity CLI plans require a verified `UI_OK` result from an interactive UI tool.

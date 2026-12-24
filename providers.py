@@ -21,6 +21,15 @@ SESSION_TIMEOUT = 3600
 STOP_GRACE = 2
 LISTED_FILES = 200
 
+# Git commands that throw away work for good. Codex and Antigravity keep an agent out of `.git` with
+# their sandbox. OpenCode has none and would run them without a question. The rules read the text of a
+# command, so they stop a careless agent, not one that hides the command in a script.
+_LOSING_WORK = (
+    "reset *--hard", "clean ", "checkout -- ", "checkout .", "restore ", "stash drop", "stash clear", "branch -D",
+    "filter-branch", "push --force", "push * --force", "push -f", "push * -f", "push * +", "push --mirror",
+    "push --delete", "push * --delete",
+)
+
 _running: set[subprocess.Popen] = set()
 _cancelled = False
 # Each tool prints the id in its first JSON line. Text from a model has escaped quotes and cannot match.
@@ -32,6 +41,11 @@ class Session:
     """A conversation at a provider. A task that gets one continues it, or opens it and fills in the id."""
 
     id: str | None = None
+    tokens: dict | None = None  # What the last message used: new input, input from the cache, output.
+    counted: dict | None = None  # Codex reports the sum of the whole session. This is its last one.
+
+    def spend(self, **amounts) -> None:
+        self.tokens = {name: amount + (self.tokens or {}).get(name, 0) for name, amount in amounts.items()}
 
 
 def _executable(provider: str) -> str:
@@ -384,6 +398,23 @@ def _session_options(session: Session | None) -> dict:
     return {"session": session, "timeout": SESSION_TIMEOUT} if session else {}
 
 
+def _amount(usage: object, name: str) -> int:
+    value = usage.get(name) if isinstance(usage, dict) else None
+    return value if type(value) is int and value > 0 else 0
+
+
+def _count_codex(session: Session, events: str, resumed: bool) -> None:
+    total = None
+    for event in _json_events(events):
+        if event.get("type") == "turn.completed" and isinstance(event.get("usage"), dict):
+            cached = _amount(event["usage"], "cached_input_tokens")
+            total = {"input": max(0, _amount(event["usage"], "input_tokens") - cached), "cached": cached,
+                     "output": _amount(event["usage"], "output_tokens")}
+    if total and (session.counted or not resumed):  # Without an earlier sum the share of this message is unknown.
+        session.spend(**{name: max(0, amount - (session.counted or {}).get(name, 0)) for name, amount in total.items()})
+    session.counted = total or session.counted
+
+
 def _codex_error(events: str) -> str:
     detail = ""
     for event in _json_events(events):
@@ -417,9 +448,12 @@ def _run_codex(task: dict, workspace: Path, prompt: str, session: Session | None
         computer_use = task.get("role") == "computer_use" and not session
         if computer_use or session:
             args.append("--json")
-        if session and session.id:
+        resumed = bool(session and session.id)
+        if resumed:
             args.extend(["resume", session.id])
         result = _invoke([*args, "-"], cwd=workspace, prompt=prompt, **_session_options(session))
+        if session:
+            _count_codex(session, result.stdout, resumed)
         if result.returncode:
             raise _process_error(result, _codex_error(result.stdout))
         try:
@@ -519,7 +553,11 @@ def _run_antigravity(task: dict, workspace: Path, prompt: str, session: Session 
         def ask(message: str) -> dict:
             resume = ["--conversation", session.id] if session and session.id else []
             result = _invoke([*args, *resume, "-p", message], cwd=directory, **_session_options(session))
-            return _antigravity_payload(result, bool(session))
+            payload = _antigravity_payload(result, bool(session))
+            if session and isinstance(used := payload.get("usage"), dict):
+                session.spend(input=_amount(used, "input_tokens"), cached=_amount(used, "cache_read_tokens"),
+                              output=_amount(used, "output_tokens"))
+            return payload
 
         payload = ask(prompt)
         if session and not payload["response"]:
@@ -575,6 +613,20 @@ def _error_detail(error: object) -> str:
     return ""
 
 
+def _opencode_write_config() -> dict:
+    """Rules against losing work. OpenCode adds them to the user's settings, and the last rule that fits wins."""
+    try:
+        config = json.loads(os.environ.get("OPENCODE_CONFIG_CONTENT") or "{}")
+        own = config.get("permissions", [])
+        if not isinstance(own, list):
+            raise ValueError("permissions bir liste olmalı")
+    except (ValueError, AttributeError) as error:
+        raise RuntimeError(f"OPENCODE_CONFIG_CONTENT okunamadı: {error}") from error
+    rules = [{"action": "shell", "resource": f"*git {options}{command}*", "effect": "deny"}
+             for command in _LOSING_WORK for options in ("", "-* ")]
+    return {**config, "permissions": [*own, *rules]}
+
+
 def _run_opencode(task: dict, workspace: Path, prompt: str, session: Session | None = None) -> str:
     if task.get("effort"):
         raise RuntimeError("OpenCode görevleri effort parametresini desteklemez.")
@@ -587,9 +639,9 @@ def _run_opencode(task: dict, workspace: Path, prompt: str, session: Session | N
         "--format", "json",
         "--archived",
     ]
-    env = None
     if task.get("write", False):
         args.append("--auto")
+        env = {"OPENCODE_CONFIG_CONTENT": json.dumps(_opencode_write_config())}
     else:
         # OpenCode has no read-only mode and lets a project redefine its agents. This agent has an
         # unpredictable name, and the project's own settings and plugins are not loaded.
@@ -617,6 +669,11 @@ def _run_opencode(task: dict, workspace: Path, prompt: str, session: Session | N
             part = event.get("part")
             if isinstance(part, dict) and isinstance(part.get("text"), str):
                 parts.append(part["text"])
+        elif event_type == "step_finish" and session and isinstance(event.get("part"), dict):
+            used = event["part"].get("tokens")
+            cache = used.get("cache") if isinstance(used, dict) else None
+            session.spend(input=_amount(used, "input") + _amount(cache, "write"), cached=_amount(cache, "read"),
+                          output=_amount(used, "output") + _amount(used, "reasoning"))
         elif event_type == "error":
             detail = _error_detail(event.get("error"))
             if detail:

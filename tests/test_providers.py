@@ -1,5 +1,6 @@
 import tests  # Must stay first: isolates settings, tools and the network.
 
+from fnmatch import fnmatchcase
 import json
 import os
 from pathlib import Path
@@ -113,7 +114,35 @@ class ReadOnlyTasks(ProviderCase):
         self.assertIn("--auto", args)
         self.assertIn("--standalone", args)
         self.assertNotIn("--agent", args)
-        self.assertIsNone(options.get("env"))
+        self.assertEqual(list(options["env"]), ["OPENCODE_CONFIG_CONTENT"])
+        self.assertEqual(list(json.loads(options["env"]["OPENCODE_CONFIG_CONTENT"])), ["permissions"])
+        own = {"model": "x/y", "permissions": [{"action": "shell", "resource": "rm *", "effect": "deny"}]}
+        with patch.dict(os.environ, OPENCODE_CONFIG_CONTENT=json.dumps(own)):
+            config = json.loads(self.opencode(write=True)[1]["env"]["OPENCODE_CONFIG_CONTENT"])
+        self.assertEqual((config["model"], config["permissions"][0]), ("x/y", own["permissions"][0]))
+        for broken in ("{", "[]", '{"permissions": "allow"}'):
+            with self.subTest(broken=broken), patch.dict(os.environ, OPENCODE_CONFIG_CONTENT=broken), \
+                    self.assertRaisesRegex(RuntimeError, "OPENCODE_CONFIG_CONTENT"):
+                self.opencode(write=True)
+
+    def test_opencode_may_not_throw_work_away(self):
+        """OpenCode has no sandbox. Its `*` matches any text, like the one of fnmatch."""
+        _, options = self.opencode(write=True)
+        rules = json.loads(options["env"]["OPENCODE_CONFIG_CONTENT"])["permissions"]
+        self.assertEqual({(rule["action"], rule["effect"]) for rule in rules}, {("shell", "deny")})
+        refused = lambda command: any(fnmatchcase(command, rule["resource"]) for rule in rules)
+        for command in ("git reset --hard", "git reset -q --hard HEAD~1", "git -C . reset --hard", "cd x && git clean -fd",
+                        "git checkout -- a.py", "git checkout .", "git restore a.py", "git stash drop", "git stash clear",
+                        "git branch -D old", "git push --force", "git push --force-with-lease origin main",
+                        "git push origin main --force", "git push -f", "git push origin -f", "git push origin +main",
+                        "git push origin --delete old", "/usr/bin/git reset --hard"):
+            with self.subTest(command=command):
+                self.assertTrue(refused(command))
+        for command in ("git status --short", "git diff", "git add -A", "git commit -m 'Add a clean start'", "git stash",
+                        "git stash pop", "git checkout -b new", "git reset a.py", "git push origin main",
+                        "git push origin fix-f --follow-tags", "git branch -d old", "npm run clean -- --force"):
+            with self.subTest(command=command):
+                self.assertFalse(refused(command))
 
     def test_opencode_replaces_an_inherited_configuration(self):
         with patch.dict(os.environ, OPENCODE_CONFIG_CONTENT='{"permissions": "allow"}'):
@@ -287,6 +316,52 @@ class OpenSessions(ProviderCase):
         (first, _), (second, _) = self.calls
         self.assertNotIn("--session", first)
         self.assertEqual(second[-4:], ["--session", "id-1", "--", "p"])
+
+
+class TokenCounts(ProviderCase):
+    """What one message has used, from what each tool reports about it."""
+
+    def test_codex_sum_of_the_session_is_split_into_messages(self):
+        def answered(new, cached, output):
+            usage = {"input_tokens": new + cached, "cached_input_tokens": cached, "output_tokens": output}
+            return "\n".join(map(json.dumps, ({"type": "thread.started", "thread_id": "t"}, {"type": "turn.completed", "usage": usage})))
+
+        def message(session, events):
+            session.tokens = None
+            providers._count_codex(session, events, bool(session.id))
+            session.id = "t"
+            return session.tokens
+
+        session = providers.Session()
+        self.assertEqual(message(session, answered(600, 400, 50)), {"input": 600, "cached": 400, "output": 50})
+        self.assertEqual(message(session, answered(700, 1300, 80)), {"input": 100, "cached": 900, "output": 30})
+        # Nothing was reported for a message that failed. The next one brings the sum that includes it.
+        self.assertIsNone(message(session, '{"type": "turn.failed"}\nnoise'))
+        self.assertEqual(message(session, answered(900, 1400, 90)), {"input": 200, "cached": 100, "output": 10})
+        # A session from before the counting: its first sum belongs to many messages.
+        old = providers.Session("t")
+        self.assertIsNone(message(old, answered(5000, 0, 10)))
+        self.assertEqual(message(old, answered(5100, 0, 15)), {"input": 100, "cached": 0, "output": 5})
+
+    def test_antigravity_adds_both_tries_of_one_message(self):
+        used = {"input_tokens": 10, "cache_read_tokens": 90, "output_tokens": 5, "thinking_tokens": 3}
+        lines = [json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": text, "usage": used}}) for text in ("", "ok")]
+        session = providers.Session("id-1")
+        with patch.object(providers, "_invoke", side_effect=[subprocess.CompletedProcess(["agy"], 0, line, "") for line in lines]), \
+                patch.object(providers, "_executable", return_value="agy"):
+            providers._run_antigravity({"model": "gemini-x"}, self.workspace, "p", session)
+        self.assertEqual(session.tokens, {"input": 20, "cached": 180, "output": 10})
+
+    def test_opencode_adds_the_steps_and_ignores_odd_numbers(self):
+        steps = [{"tokens": {"input": 7, "output": 2, "reasoning": 1, "cache": {"read": 30, "write": 3}}},
+                 {"tokens": {"input": "7", "output": -2, "reasoning": True, "cache": None}}, {"tokens": None}, {}]
+        lines = [json.dumps({"type": "step_finish", "part": part}) for part in steps]
+        lines.append(json.dumps({"type": "text", "part": {"text": "ok"}}))
+        session = providers.Session()
+        with patch.object(providers, "_invoke", return_value=subprocess.CompletedProcess(["opencode"], 0, "\n".join(lines), "")), \
+                patch.object(providers, "_executable", return_value="opencode"):
+            providers._run_opencode({"model": "o/m"}, self.workspace, "p", session)
+        self.assertEqual(session.tokens, {"input": 10, "cached": 30, "output": 3})
 
 
 class ProjectFiles(ProviderCase):
