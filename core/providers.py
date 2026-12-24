@@ -21,8 +21,8 @@ SESSION_TIMEOUT = 3600
 STOP_GRACE = 2
 LISTED_FILES = 200
 
-# Git commands that throw away work for good. Codex and Antigravity keep an agent out of `.git` with
-# their sandbox. OpenCode has none and would run them without a question. The rules read the text of a
+# Git commands that throw away work for good. Codex, Antigravity and Claude Code keep an agent out of `.git`
+# with their sandbox. OpenCode has none and would run them without a question. The rules read the text of a
 # command, so they stop a careless agent, not one that hides the command in a script.
 _LOSING_WORK = (
     "reset *--hard", "clean ", "checkout -- ", "checkout .", "restore ", "stash drop", "stash clear", "branch -D",
@@ -33,7 +33,13 @@ _LOSING_WORK = (
 _running: set[subprocess.Popen] = set()
 _cancelled = False
 # Each tool prints the id in its first JSON line. Text from a model has escaped quotes and cannot match.
-_SESSION_ID = re.compile(r'"(?:thread_id|conversation_id|sessionID)"\s*:\s*"([\w-]+)"')
+_SESSION_KEYS = {"codex": "thread_id", "agy": "conversation_id", "opencode": "sessionID", "claude": "session_id"}
+
+# An alias stands for the newest version of a model. Claude Code has no command that lists them, takes full ids
+# too, and lowers an effort that a model does not have.
+CLAUDE_MODELS = ("fable", "opus", "sonnet", "haiku")
+CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+_CLAUDE_COMMAND_TIMEOUT = 30 * 60 * 1000
 
 
 @dataclass
@@ -53,12 +59,13 @@ def _executable(provider: str) -> str:
         "codex": "codex",
         "antigravity": "agy",
         "opencode": "opencode",
+        "claude": "claude",
     }
     command = commands.get(provider)
     if not command:
         raise RuntimeError(f"Bilinmeyen sağlayıcı: {provider}")
     executable = shutil.which(command)
-    if not executable and provider == "antigravity":
+    if not executable and provider in ("antigravity", "claude"):
         executable = shutil.which(str(Path.home() / ".local" / "bin" / command))
     if not executable and provider == "opencode":
         for candidate in (
@@ -169,7 +176,8 @@ def _invoke(
             finally:
                 _running.discard(process)
                 # Also after a timeout, so that the next message goes on where this one stopped.
-                if session and (found := _SESSION_ID.search(stdout)):
+                key = _SESSION_KEYS.get(command)
+                if session and key and (found := re.search(rf'"{key}"\s*:\s*"([\w-]+)"', stdout)):
                     session.id = found[1]
     except subprocess.TimeoutExpired as error:
         raise RuntimeError(f"{command} {timeout} saniye içinde yanıt vermedi.") from error
@@ -356,6 +364,11 @@ def list_models(provider: str) -> str:
             return _antigravity_models(_executable(provider), Path(temporary))
     if provider == "opencode":
         return _opencode_models(_executable(provider))
+    if provider == "claude":
+        _executable(provider)
+        efforts = ", ".join(CLAUDE_EFFORTS)
+        return "\n".join(["Claude Code modelleri (her ad en yeni sürümü seçer, claude-... biçiminde tam kimlik de yazılabilir)",
+                          *(f"{model} ({efforts})" for model in CLAUDE_MODELS)])
     raise RuntimeError(f"Bilinmeyen sağlayıcı: {provider}")
 
 
@@ -381,12 +394,16 @@ def model_options(provider: str) -> list[dict]:
         if not models:
             raise RuntimeError("OpenCode model kataloğunda model kimliği bulunamadı.")
         return models
+    if provider == "claude":
+        _executable(provider)
+        return [{"model": model, "efforts": list(CLAUDE_EFFORTS)} for model in CLAUDE_MODELS]
     raise RuntimeError(f"Bilinmeyen sağlayıcı: {provider}")
 
 
 def run_task(task: dict, workspace: Path, prompt: str, session: Session | None = None) -> str:
     provider = task["provider"]
-    runners = {"codex": _run_codex, "antigravity": _run_antigravity, "opencode": _run_opencode}
+    runners = {"codex": _run_codex, "antigravity": _run_antigravity, "opencode": _run_opencode,
+               "claude": _run_claude}
     if provider not in runners:
         raise RuntimeError(f"Bilinmeyen sağlayıcı: {provider}")
     answer = runners[provider](task, workspace, prompt, session)
@@ -689,3 +706,62 @@ def _run_opencode(task: dict, workspace: Path, prompt: str, session: Session | N
             raise RuntimeError("OpenCode çıktısı JSON olarak okunamadı.")
         raise RuntimeError("OpenCode boş sonuç döndürdü.")
     return response
+
+
+def _git_folders(workspace: Path) -> list[str]:
+    """Where git keeps the history of a project. A linked worktree has it outside its own folder."""
+    git = shutil.which("git")
+    found = git and _invoke([git, "-C", str(workspace), "rev-parse", "--path-format=absolute", "--git-dir",
+                             "--git-common-dir"], timeout=CATALOG_TIMEOUT)
+    return sorted(set(found.stdout.splitlines())) if found and not found.returncode else []
+
+
+def _run_claude(task: dict, workspace: Path, prompt: str, session: Session | None = None) -> str:
+    allowed = ["WebSearch", "WebFetch"] if task.get("role") == "research" else ["WebSearch"]
+    tools = ["Read", "Grep", "Glob", *allowed]
+    settings = {}
+    if task.get("write", False):
+        tools += ["Edit", "Write", "NotebookEdit", "Bash"]
+        # Commands may write to the project only and reach no network. Without the sandbox none may run, so it is
+        # the limit and every command may start in it. By itself it would still ask about one with `$?`.
+        allowed.append("Bash")
+        settings["sandbox"] = {
+            "enabled": True, "failIfUnavailable": True, "autoAllowBashIfSandboxed": True, "allowUnsandboxedCommands": False,
+            "filesystem": {"denyWrite": [*_git_folders(workspace), f"{workspace}/**/.git"]},
+        }
+    args = [
+        # Only the listed tools, only inside the project, and none of the user's hooks, plugins and servers.
+        _executable("claude"), "-p", "--restricted", "--strict-mcp-config",
+        "--model", task["model"], "--tools", ",".join(tools), "--allowedTools", ",".join(allowed),
+        "--permission-mode", "acceptEdits" if task.get("write", False) else "dontAsk", "--permission-prompts", "none",
+        "--settings", json.dumps(settings), "--output-format", "stream-json", "--verbose",
+    ]
+    if task.get("effort"):
+        args.extend(["--effort", task["effort"]])
+    if session and session.id:
+        args.extend(["--resume", session.id])
+    else:
+        # The restricted mode does not load the project's instructions by itself.
+        guides = [name for name in ("CLAUDE.md", "AGENTS.md") if (workspace / name).is_file()]
+        if guides:
+            prompt += f"\n\nİşe başlamadan önce projenin talimatlarını oku: {', '.join(guides)}"
+    if not session:
+        args.append("--no-session-persistence")
+    # A command that goes on in the background would outlive the answer.
+    env = {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1", "BASH_DEFAULT_TIMEOUT_MS": str(_CLAUDE_COMMAND_TIMEOUT)}
+    result = _invoke(args, cwd=workspace, prompt=prompt, env=env, **_session_options(session))
+    outcome = next((event for event in _json_events(result.stdout) if event.get("type") == "result"), {})
+    used = outcome.get("usage")
+    if session and isinstance(used, dict):
+        session.spend(input=_amount(used, "input_tokens") + _amount(used, "cache_creation_input_tokens"),
+                      cached=_amount(used, "cache_read_input_tokens"), output=_amount(used, "output_tokens"))
+    answer = outcome.get("result")
+    answer = answer.strip() if isinstance(answer, str) else ""
+    if result.returncode or outcome.get("is_error"):
+        errors = outcome.get("errors")
+        raise _process_error(result, answer or ("; ".join(map(str, errors)) if isinstance(errors, list) else ""))
+    if not outcome:
+        raise RuntimeError("Claude çıktısı JSON olarak okunamadı.")
+    if not answer:
+        raise RuntimeError("Claude boş sonuç döndürdü.")
+    return answer

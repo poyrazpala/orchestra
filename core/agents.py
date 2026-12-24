@@ -25,7 +25,8 @@ from core.providers import CATALOG_TIMEOUT, Session, _invoke, cancel, cancelled,
 from hooks.agy_hook import agent_name, chat_folder, chief_rules, roster
 
 
-CHAT_VARIABLES = {"codex": "CODEX_THREAD_ID", "antigravity": "ANTIGRAVITY_ROOT_CONVERSATION_ID"}
+CHAT_VARIABLES = {"codex": "CODEX_THREAD_ID", "antigravity": "ANTIGRAVITY_ROOT_CONVERSATION_ID",
+                  "claude": "CLAUDE_CODE_SESSION_ID"}
 CHATS_KEPT = 30 * 24 * 60 * 60
 MAX_ROUNDS = 12
 NAMED_FILES = 30
@@ -70,6 +71,11 @@ def _note(text):
     print(f"[orkestra] {text}", file=sys.stderr, flush=True)
 
 
+def open_chats():
+    """The chats that this command runs in, by tool. A tool that was started from another one inherits its chat."""
+    return {name: os.environ[variable] for name, variable in CHAT_VARIABLES.items() if os.environ.get(variable)}
+
+
 def open_chat(host=None):
     """Return the tool and the folder of the chat that started this command."""
     if os.environ.get("ORKESTRA_TASK"):
@@ -77,12 +83,12 @@ def open_chat(host=None):
     outside = "Komutu sandbox dışında yeniden çalıştır."
     if os.environ.get("CODEX_SANDBOX"):
         raise ValueError(f"Sandbox içinden model sağlayıcısına ulaşılamaz. {outside}")
-    chats = {name: os.environ[variable] for name, variable in CHAT_VARIABLES.items() if os.environ.get(variable)}
+    chats = open_chats()
     if host is None and len(chats) > 1:
-        raise ValueError("Komut iç içe iki sohbetten çalışıyor. Seninkini --host codex veya --host antigravity ile belirt.")
+        raise ValueError(f"Komut iç içe sohbetlerden çalışıyor. Seninkini --host ile belirt: {', '.join(chats)}.")
     host = host or next(iter(chats), None)
     if host not in chats:
-        raise ValueError("Bu komut bir Codex veya Antigravity sohbetinin içinden çalışır.")
+        raise ValueError("Bu komut bir Codex, Antigravity veya Claude Code sohbetinin içinden çalışır.")
     chat = chat_folder(host, chats[host])
     try:
         chat.mkdir(mode=0o700, parents=True, exist_ok=True)

@@ -67,6 +67,16 @@ class ModelOptionsTests(unittest.TestCase):
                 {"model": "Orchestrator (Argon)", "efforts": []},
             ])
 
+    def test_claude_offers_its_aliases(self):
+        with patch("core.providers._executable", return_value="claude"):
+            options = providers.model_options("claude")
+            self.assertEqual([option["model"] for option in options], ["fable", "opus", "sonnet", "haiku"])
+            self.assertEqual(options[1]["efforts"], ["low", "medium", "high", "xhigh", "max"])
+            self.assertIn("opus (low, medium", providers.list_models("claude"))
+        with patch("core.providers._executable", side_effect=RuntimeError("claude komutu bulunamadı.")), \
+                self.assertRaises(RuntimeError):
+            providers.model_options("claude")
+
     def test_opencode_lists_models_without_efforts_and_deduplicates(self):
         result = CompletedProcess(
             ["opencode"],

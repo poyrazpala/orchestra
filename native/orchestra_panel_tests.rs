@@ -224,7 +224,8 @@ async fn role_selection_persists_effort_until_changed_or_cleared() {
     );
     chat.open_orchestra_panel(None);
     assert!(render_bottom_popup(&chat, 100).contains("example"));
-    for key in ['2', '3', '9'] {
+    // A row that cannot be chosen has no number, so the assignment is removed with 4.
+    for key in ['2', '4', '9'] {
         let next = press(&mut chat, key);
         chat.handle_orchestra_panel_event(next);
     }
@@ -570,11 +571,45 @@ async fn chief_is_saved_under_its_own_key_and_shows_role_guide() {
 }
 
 #[tokio::test]
-async fn chief_and_computer_use_run_on_codex_or_antigravity_only() {
+async fn claude_is_offered_for_every_role_whose_tools_it_has() {
+    use crate::chatwidget::orchestra_panel::{OrchestraPanelEvent as E, Provider};
+    let (mut chat, mut events, _operations) = chat_with_thread().await;
+    // A row that cannot be chosen has no number. OpenCode, the row above, is only open to Execution.
+    for (key, row, allowed) in [
+        ('1', '3', true),
+        ('3', '4', true),
+        ('6', '3', true),
+        ('7', '3', false),
+        ('8', '3', false),
+    ] {
+        chat.open_orchestra_panel(None);
+        chat.handle_key_event(KeyEvent::from(KeyCode::Char(key)));
+        let providers_event = orchestra_events(&mut events).pop().expect("role event");
+        chat.handle_orchestra_panel_event(providers_event);
+        let popup = render_bottom_popup(&chat, 100);
+        assert!(popup.contains("Claude Code"), "{popup}");
+        assert_eq!(!popup.contains("bu rolün aracını sunmaz"), allowed, "{popup}");
+        chat.handle_key_event(KeyEvent::from(KeyCode::Char(row)));
+        let chosen = orchestra_events(&mut events).pop();
+        assert_eq!(
+            matches!(chosen, Some(E::Load(_, _, Provider::Claude))),
+            allowed,
+            "{chosen:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn chief_and_computer_use_run_only_on_tools_that_can_do_them() {
     let (chat, _events, _operations) = chat_with_thread().await;
     let profile = chat.config.codex_home.join("orchestra-role-models.json");
     for role in ["chief", "computer_use"] {
-        for (provider, accepted) in [("codex", true), ("antigravity", true), ("opencode", false)] {
+        for (provider, accepted) in [
+            ("codex", true),
+            ("antigravity", true),
+            ("opencode", false),
+            ("claude", role == "chief"),
+        ] {
             let json = format!(r#"{{"{role}":{{"provider":"{provider}","model":"m"}}}}"#);
             std::fs::write(&profile, &json).unwrap();
             assert_eq!(chat.orchestra_roles_json(), accepted.then_some(json));

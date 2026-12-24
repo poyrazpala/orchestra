@@ -1,6 +1,7 @@
 """The use of tokens, the quotas and the check of the installation. None of them may call a model."""
 import tests  # Must stay first: isolates settings, tools and the network.
 
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,7 @@ import tempfile
 import time
 import unittest
 from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 from core import doctor, usage
 
@@ -19,6 +21,10 @@ AGY = {"provider": "antigravity", "model": "gemini-a"}
 AGY_USAGE = ("Gemini Models\tWeekly Limit Remaining\t6%\t2026-12-27T17:58:49Z\n"
              "Gemini Models\tFive Hour Limit Remaining\t93%\t2026-12-24T12:49:53Z\n"
              "Other models\tNew Limit\t100%\t\n")
+CLAUDE_USAGE = ("You are currently using your subscription to power your Claude Code usage\n\n"
+                "Current session: 4% used · 16m of 5h · resets Dec 25 at 4:50am (Europe/Istanbul)\n"
+                "Current week (all models): 0% used · day 1 of 7 · resets Dec 31 at 7pm (Europe/Istanbul)\n"
+                "Current week (Opus): 30% used\n\nLast 24h · 558 requests\n")
 
 
 class HomeCase(unittest.TestCase):
@@ -98,6 +104,27 @@ class Quotas(HomeCase):
             with self.assertRaisesRegex(RuntimeError, "bilgisi vermedi"):
                 usage.antigravity_quota()
 
+    def test_claude_quota_is_read_without_a_model(self):
+        with patch.object(usage, "_executable", return_value="claude"), \
+                patch.object(usage, "_invoke", return_value=subprocess.CompletedProcess([], 0, CLAUDE_USAGE, "")) as invoke:
+            rows = usage.claude_quota()
+            self.assertEqual(invoke.call_args.args[0][-1], "/usage")
+            self.assertEqual([(row["name"], row["left"], bool(row["resets"])) for row in rows],
+                             [("5 saatlik", 96, True), ("haftalık", 100, True), ("Opus, haftalık", 70, False)])
+            invoke.return_value = subprocess.CompletedProcess([], 0, "You are using an API key", "")
+            with self.assertRaisesRegex(RuntimeError, "bilgisi vermedi"):
+                usage.claude_quota()
+
+    def test_claude_reset_without_a_year_is_the_next_one(self):
+        zone = ZoneInfo("Europe/Istanbul")
+        with patch.object(usage, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime(2026, 12, 30, 12, tzinfo=zone)
+            for text, when in (("Dec 31 at 7pm", datetime(2026, 12, 31, 19, tzinfo=zone)),
+                               ("Jan 2 at 4:50am", datetime(2027, 1, 2, 4, 50, tzinfo=zone))):
+                self.assertEqual(usage._claude_reset(text, "Europe/Istanbul"), when.timestamp())
+            for text, name in (("soon", "Europe/Istanbul"), ("Dec 31 at 7pm", "Nowhere/Town")):
+                self.assertIsNone(usage._claude_reset(text, name))
+
     def test_report_names_a_quota_that_cannot_be_read(self):
         def broken():
             raise RuntimeError("no sign-in")
@@ -133,7 +160,8 @@ class Doctor(HomeCase):
                        patch.object(doctor, "list_models", return_value="gemini-a  Gemini A (High)"),
                        patch.object(doctor, "model_options", side_effect=lambda provider: self.catalog[provider]),
                        patch.object(doctor.agy_hook, "is_installed", return_value=True),
-                       patch.dict(usage.QUOTAS, {"codex": quota, "antigravity": quota})):
+                       patch.object(doctor.claude_hook, "is_installed", return_value=True),
+                       patch.dict(usage.QUOTAS, {"codex": quota, "antigravity": quota, "claude": quota})):
             target.start()
             self.addCleanup(target.stop)
 
@@ -186,6 +214,23 @@ class Doctor(HomeCase):
     def test_chat_without_its_hook_is_a_problem(self):
         doctor.agy_hook.is_installed.return_value = False
         self.assertFound(doctor.PROBLEM, "kancası", works=False)
+
+    def test_claude_chat_needs_its_hook_and_skill_only_with_roles(self):
+        doctor.claude_hook.is_installed.return_value = False
+        self.profiles["claude"] = {"active": False, "roles": {}}
+        self.assertTrue(doctor.report(self.profiles)[0].endswith("Her şey yolunda"))
+        self.catalog["claude"] = [{"model": "opus", "efforts": ["high"]}]
+        self.profiles["claude"] = {"active": True, "roles": {"chief": {"provider": "claude", "model": "opus", "effort": "high"},
+                                                             "testing": {"provider": "claude", "model": "claude-opus-5-5"}}}
+        self.assertFound(doctor.PROBLEM, "claude kancası", works=False)
+        doctor.claude_hook.is_installed.return_value = True
+        self.assertFound(doctor.WARNING, "claude /orchestra skill'i", works=True)
+        link = self.home / ".claude/skills/orchestra"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(doctor.ROOT / ".agents/skills/orchestra")
+        self.assertTrue(doctor.report(self.profiles)[0].endswith("Her şey yolunda"))
+        self.profiles["claude"]["roles"]["testing"]["model"] = "gpt-a"
+        self.assertFound(doctor.PROBLEM, "claude testing", "gpt-a", works=False)
 
     def test_model_or_effort_that_is_gone_is_a_problem(self):
         self.profiles["codex"]["roles"]["testing"] = {**CODEX, "effort": "max"}

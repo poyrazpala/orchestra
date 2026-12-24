@@ -355,14 +355,17 @@ import json, os, sys, time
 from pathlib import Path
 tool, args = Path(sys.argv[0]).name, sys.argv[1:]
 value = lambda name: args[args.index(name) + 1] if name in args else None
-prompt = sys.stdin.read() if tool == "codex" else args[-1]
-old = {"codex": "resume", "agy": "--conversation", "opencode": "--session"}[tool]
+prompt = sys.stdin.read() if tool in ("codex", "claude") and args[-1] != "/usage" else args[-1]
+old = {"codex": "resume", "agy": "--conversation", "opencode": "--session", "claude": "--resume"}[tool]
 session = value(old) or f"{tool}-{os.getpid()}"
 here = Path(sys.argv[0]).parent
 with open(here / "log", "a") as log:
     log.write(json.dumps({"tool": tool, "args": args, "prompt": prompt, "cwd": os.getcwd(), "old": value(old),
                           "session": session, "task": os.environ.get("ORKESTRA_TASK")}) + "\\n")
 answer = f"{tool} answer"
+if args[-1:] == ["/usage"]:
+    print("Current session: 4% used · 16m of 5h · resets Dec 25 at 4:50am (Europe/Istanbul)")
+    sys.exit()
 if args[:1] == ["usage"]:
     print("Gemini Models\\tWeekly Limit Remaining\\t6%\\t2026-12-27T17:58:49Z")
     sys.exit()
@@ -378,6 +381,9 @@ elif tool == "agy":
     print(json.dumps({"event": "init", "conversation_id": session}))
     used = {"input_tokens": 1200, "cache_read_tokens": 30, "output_tokens": 4}
     print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": answer, "usage": used}}))
+elif tool == "claude":
+    print(json.dumps({"type": "system", "subtype": "init", "session_id": session}))
+    print(json.dumps({"type": "result", "is_error": False, "result": answer}))
 else:
     print(json.dumps({"type": "text", "sessionID": session, "part": {"text": answer}}))
 '''
@@ -391,15 +397,14 @@ class CommandLine(unittest.TestCase):
         self.home, self.codex_home = self.folder / "orkestra", self.folder / "codex-home"
         for folder in (self.home, self.codex_home, self.folder / "bin", self.folder / "project"):
             folder.mkdir()
-        for tool in ("codex", "agy", "opencode"):
+        for tool in ("codex", "agy", "opencode", "claude"):
             program = self.folder / "bin" / tool
             program.write_text(FAKE)
             program.chmod(0o755)
-        self.env = {name: value for name, value in os.environ.items()
-                    if name not in ("CODEX_THREAD_ID", "ANTIGRAVITY_ROOT_CONVERSATION_ID", "CODEX_SANDBOX", "ORKESTRA_TASK")}
+        self.env = dict(os.environ)
         self.env.update(ORKESTRA_HOME=str(self.home), CODEX_HOME=str(self.codex_home), CODEX_THREAD_ID="chat-1",
                         PATH=f"{self.folder / 'bin'}{os.pathsep}{os.environ['PATH']}")
-        self.save(ROLES)
+        self.save({**ROLES, "debugging": {"provider": "claude", "model": "opus"}})
 
     def save(self, roles, name="orchestra-role-models.json"):
         (self.codex_home / name).write_text(json.dumps(roles))
@@ -419,7 +424,7 @@ class CommandLine(unittest.TestCase):
         return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
 
     def test_every_provider_continues_its_session(self):
-        for role, tool in (("testing", "codex"), ("research", "agy"), ("execution", "opencode")):
+        for role, tool in (("testing", "codex"), ("research", "agy"), ("execution", "opencode"), ("debugging", "claude")):
             with self.subTest(role=role):
                 self.assertEqual(self.orkestra("agent", role, "It's ’first’"), f"{tool} answer\n")
                 self.assertEqual(self.orkestra("agent", role, "--write", "second"), f"{tool} answer\n")
@@ -456,7 +461,7 @@ class CommandLine(unittest.TestCase):
         ):
             with self.subTest(message=message, env=env):
                 self.assertIn(message, self.orkestra("agent", "testing", "hi", *args, code=2, **env))
-        self.assertIn("atanmamış", self.orkestra("agent", "debugging", "hi", code=2))
+        self.assertIn("atanmamış", self.orkestra("agent", "reasoning", "hi", code=2))
         self.assertIn("boş olamaz", self.orkestra("agent", "testing", " ", code=2))
         (self.codex_home / "orchestra-paused").write_text("model\n")
         self.assertIn("duraklatılmış", self.orkestra("agent", "testing", "hi", code=2))
@@ -478,6 +483,21 @@ class CommandLine(unittest.TestCase):
         self.orkestra("agent", "testing", "hi", CODEX_THREAD_ID="", ANTIGRAVITY_ROOT_CONVERSATION_ID="chat-1")
         self.assertIn("own-model", self.log()[-1]["args"])
         self.assertTrue((self.home / "chats" / "antigravity" / "chat-1" / "testing.json").exists())
+
+    def test_claude_chat_uses_its_own_profile(self):
+        claude = {"CODEX_THREAD_ID": "", "CLAUDE_CODE_SESSION_ID": "chat-1"}
+        self.assertIn("Claude Code Orkestra: Etkin", self.orkestra("roles", "set", "testing", "codex", "own-model", **claude))
+        self.assertIn("Antigravity Orkestra: Kapalı", self.orkestra("roles", "show"))
+        self.assertIn("own-model", self.orkestra("roles", "--host", "claude", "show"))
+        self.assertIn("own-model", self.orkestra("roles", "show", "--host", "claude"))
+        self.orkestra("agent", "testing", "hi", **claude)
+        self.assertIn("own-model", self.log()[-1]["args"])
+        self.assertTrue((self.home / "chats" / "claude" / "chat-1" / "testing.json").exists())
+        # Codex may have been started from a Claude Code chat and then carries both ids.
+        both = {"CLAUDE_CODE_SESSION_ID": "chat-1"}
+        self.assertIn("codex, claude", self.orkestra("agent", "testing", "hi", code=2, **both))
+        self.orkestra("agent", "testing", "hi", "--host", "codex", **both)
+        self.assertNotIn("own-model", self.log()[-1]["args"])
 
     def test_stopping_the_chief_stops_the_agent_it_started(self):
         chat = self.home / "chats" / "codex" / "chat-1"

@@ -228,11 +228,13 @@ class OpenSessions(ProviderCase):
         return json.dumps({"event": "init"}) + "\n" + json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": response, **more}}), 0
 
     def test_id_is_kept_after_a_timeout_and_a_failure(self):
-        for event in ('{"type":"thread.started","thread_id":"id-1"}', '{"event":"init","conversation_id":"id-1"}',
-                      '{"type":"text","sessionID":"id-1","part":{}}'):
+        for name, event in (("codex", '{"type":"thread.started","thread_id":"id-1"}'),
+                            ("agy", '{"event":"init","session_id":"no","conversation_id":"id-1"}'),
+                            ("opencode", '{"type":"text","sessionID":"id-1","part":{}}'),
+                            ("claude", '{"type":"system","subtype":"init","session_id":"id-1"}')):
             for end in ("exit 1", "true", "sleep 9")[:3 if "thread_id" in event else 2]:
                 with self.subTest(event=event, end=end):
-                    tool = self.folder / "tool"
+                    tool = self.folder / name
                     tool.write_text(f"""#!/bin/sh\necho '{event}'\necho 'text "thread_id": "other"'\n{end}\n""")
                     tool.chmod(0o755)
                     session = providers.Session()
@@ -317,6 +319,72 @@ class OpenSessions(ProviderCase):
         self.assertNotIn("--session", first)
         self.assertEqual(second[-4:], ["--session", "id-1", "--", "p"])
 
+    @staticmethod
+    def claude_stream(result="ok", code=0, **more):
+        return json.dumps({"type": "system", "subtype": "init", "session_id": "id-1"}) + "\n" + json.dumps(
+            {"type": "result", "is_error": False, "result": result, **more}), code
+
+    def claude(self, *results, session=None, **task):
+        with self.fake(*results), patch.object(providers, "_git_folders", return_value=["/repo/.git"]):
+            return providers._run_claude({"model": "opus", **task}, self.workspace, "p", session)
+
+    def test_claude_reads_the_project_and_nothing_else(self):
+        self.assertEqual(self.claude(self.claude_stream(), session=providers.Session(), effort="high"), "ok")
+        args, options = self.calls[0]
+        value = lambda name: args[args.index(name) + 1]
+        self.assertLess({"-p", "--restricted", "--strict-mcp-config"}, set(args))
+        self.assertEqual((value("--model"), value("--effort"), value("--permission-mode"), value("--permission-prompts")),
+                         ("opus", "high", "dontAsk", "none"))
+        self.assertEqual((value("--tools"), value("--allowedTools")), ("Read,Grep,Glob,WebSearch", "WebSearch"))
+        self.assertEqual((options["cwd"], options["prompt"], options["timeout"]), (self.workspace, "p", providers.SESSION_TIMEOUT))
+        self.assertNotIn("--resume", args)
+        self.assertNotIn("--no-session-persistence", args)
+        # Pages can carry text that wants the project's files, so only the role that needs them opens pages.
+        self.claude(self.claude_stream(), role="research")
+        args, options = self.calls[1]
+        self.assertIn("Read,Grep,Glob,WebSearch,WebFetch", args)
+        self.assertIn("--no-session-persistence", args)  # Without a session nobody continues it.
+        self.assertNotIn("timeout", options)
+
+    def test_claude_writes_only_inside_its_sandbox(self):
+        self.claude(self.claude_stream(), session=providers.Session("id-1"), write=True)
+        args, options = self.calls[0]
+        self.assertEqual(args[args.index("--permission-mode") + 1], "acceptEdits")
+        self.assertIn("Bash", args[args.index("--tools") + 1].split(","))
+        self.assertEqual(args[args.index("--allowedTools") + 1], "WebSearch,Bash")
+        sandbox = json.loads(args[args.index("--settings") + 1])["sandbox"]
+        self.assertEqual((sandbox["enabled"], sandbox["failIfUnavailable"], sandbox["allowUnsandboxedCommands"]), (True, True, False))
+        self.assertEqual(sandbox["filesystem"]["denyWrite"], ["/repo/.git", f"{self.workspace}/**/.git"])
+        self.assertEqual(options["env"]["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"], "1")
+        self.assertEqual(args[args.index("--resume") + 1], "id-1")
+
+    def test_claude_is_pointed_to_the_instructions_of_the_project_once(self):
+        (self.workspace / "CLAUDE.md").write_text("x")
+        for session in (providers.Session(), providers.Session("id-1")):
+            self.claude(self.claude_stream(), session=session)
+        self.assertRegex(self.calls[0][1]["prompt"], r"^p\n\n.*talimatlarını oku: CLAUDE.md$")
+        self.assertEqual(self.calls[1][1]["prompt"], "p")
+
+    def test_claude_failure_shows_its_reason(self):
+        for result, reason in ((self.claude_stream("limit reached", is_error=True), "limit reached"),
+                               (self.claude_stream(None, 1, is_error=True, errors=["No conversation"]), "No conversation"),
+                               (("not JSON", 0), "JSON olarak okunamadı"), (self.claude_stream(" "), "boş sonuç")):
+            with self.subTest(reason=reason), self.assertRaisesRegex(RuntimeError, reason):
+                self.claude(result, session=providers.Session("id-1"))
+
+    def test_history_of_a_linked_worktree_is_found(self):
+        def git(*args):
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=self.workspace, check=True,
+                           capture_output=True)
+        self.assertEqual(providers._git_folders(self.workspace), [])
+        git("init", "-q")
+        git("commit", "-q", "--allow-empty", "-m", "x")
+        linked = self.folder / "linked"
+        git("worktree", "add", "-q", str(linked))
+        root = os.path.realpath(self.workspace)
+        self.assertEqual([os.path.realpath(path) for path in providers._git_folders(linked)],
+                         [f"{root}/.git", f"{root}/.git/worktrees/linked"])
+
 
 class TokenCounts(ProviderCase):
     """What one message has used, from what each tool reports about it."""
@@ -362,6 +430,15 @@ class TokenCounts(ProviderCase):
                 patch.object(providers, "_executable", return_value="opencode"):
             providers._run_opencode({"model": "o/m"}, self.workspace, "p", session)
         self.assertEqual(session.tokens, {"input": 10, "cached": 30, "output": 3})
+
+    def test_claude_counts_text_that_is_new_to_the_cache_as_input(self):
+        used = {"input_tokens": 4, "cache_creation_input_tokens": 100, "cache_read_input_tokens": 900, "output_tokens": 20}
+        line = json.dumps({"type": "result", "result": "ok", "usage": used})
+        session = providers.Session("id-1")
+        with patch.object(providers, "_invoke", return_value=subprocess.CompletedProcess(["claude"], 0, line, "")), \
+                patch.object(providers, "_executable", return_value="claude"):
+            providers._run_claude({"model": "opus"}, self.workspace, "p", session)
+        self.assertEqual(session.tokens, {"input": 104, "cached": 900, "output": 20})
 
 
 class ProjectFiles(ProviderCase):

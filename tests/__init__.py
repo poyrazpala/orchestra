@@ -19,8 +19,8 @@ ROOT = Path(__file__).resolve().parents[1]
 # HOME may already point to the temporary home of a parent test process.
 REAL_HOME = Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()
 LIVE_DIRS = (ROOT / ".orkestra", REAL_HOME / ".orkestra", REAL_HOME / ".codex", REAL_HOME / ".gemini",
-             REAL_HOME / ".config" / "opencode", REAL_HOME / ".local" / "share" / "opencode")
-LIVE_TOOLS = ("codex", "agy", "opencode", "npm", "npx", "cargo", "rustup")
+             REAL_HOME / ".claude", REAL_HOME / ".config" / "opencode", REAL_HOME / ".local" / "share" / "opencode")
+LIVE_TOOLS = ("codex", "agy", "opencode", "claude", "npm", "npx", "cargo", "rustup")
 # A trailing separator keeps `.codex-old` from counting as `.codex`; a live folder can be a link.
 _LIVE_PREFIXES = tuple({f"{path}{os.sep}" for live in LIVE_DIRS for path in (live, live.resolve())})
 REMOTE_GIT = {"clone", "fetch", "pull", "push", "ls-remote"}
@@ -44,6 +44,10 @@ os.environ.update({
     "PATH": f"{SANDBOX / 'bin'}{os.pathsep}{os.environ.get('PATH', os.defpath)}",
     "PYTHONDONTWRITEBYTECODE": "1",
 })
+# The tests may themselves run inside a chat of one of the tools.
+for _name in ("CODEX_THREAD_ID", "ANTIGRAVITY_ROOT_CONVERSATION_ID", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT",
+              "CLAUDE_CONFIG_DIR", "CODEX_SANDBOX", "ORKESTRA_TASK"):
+    os.environ.pop(_name, None)
 sys.dont_write_bytecode = True
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))

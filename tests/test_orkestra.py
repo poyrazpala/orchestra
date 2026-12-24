@@ -514,6 +514,17 @@ class TerminalFlow(TerminalCase):
         self.assertEqual(cleared.returncode, 0, cleared.stderr)
         self.assertEqual(json.loads(cleared.stdout), {"active": False, "paused_by": None, "roles": {}})
 
+    def test_claude_is_refused_for_work_that_needs_tools_it_does_not_have(self):
+        self.env["ORKESTRA_HOME"] = str(self.workspace / "orkestra-home")
+        for role in ("chief", "execution", "research"):
+            result = self.invoke("roles", "set", role, "claude", "opus", "--effort", "xhigh")
+            self.assertEqual(result.returncode, 0, result.stderr)
+        for role in ("image_generation", "computer_use"):
+            with self.subTest(role=role):
+                self.assertIn("Claude kullanılamaz", self.invoke("roles", "set", role, "claude", "opus").stderr)
+                self.save([{"id": "a", "provider": "claude", "model": "opus", "role": role, "prompt": "p"}])
+                self.assertIn("a için Claude kullanılamaz", self.invoke("run", str(self.plan), "--dry-run").stderr)
+
     def test_opencode_models_execution_only_roles_and_task_execution(self):
         self.env["ORKESTRA_HOME"] = str(self.workspace / "orkestra-home")
 

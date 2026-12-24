@@ -106,7 +106,7 @@ async fn a_codex_chief_leads_the_chat_with_its_own_model() {
         "- debugging: antigravity gemini-4-neon-high\n",
         include_str!("../orchestra_chief_rules.md").trim(),
         "spawn_agent",
-        "orkestra agent ROL 'mesaj'",
+        "orkestra agent ROL 'mesaj' --host codex",
         r#"prefix_rule ["orkestra","agent"]"#,
         r#"// @exec: {"yield_time_ms": 3600000}"#,
     ] {
@@ -186,7 +186,7 @@ async fn a_chief_on_another_tool_gets_every_message() {
     for part in [
         "antigravity gemini-4-neon-xhigh",
         "Sen yalnızca aracısın",
-        "\norkestra chief\n",
+        "\norkestra chief --host codex\n",
         r#"prefix_rule ["orkestra","chief"]"#,
         r#"// @exec: {"yield_time_ms": 3600000}"#,
     ] {
@@ -197,7 +197,7 @@ async fn a_chief_on_another_tool_gets_every_message() {
     assert_eq!(send(&mut chat, &mut operations, "Bir de şunu ekle").hidden, "");
     handle_turn_completed(&mut chat, "turn-1", /*duration_ms*/ None);
     let next = send(&mut chat, &mut operations, "Bitti mi").hidden;
-    assert!(next.trim_end().ends_with("göster: orkestra chief"), "{next}");
+    assert!(next.trim_end().ends_with("göster: orkestra chief --host codex"), "{next}");
     assert!(!next.contains("aracısın"), "{next}");
 
     let kept = std::fs::read_to_string(folder.join("messages.jsonl")).unwrap();

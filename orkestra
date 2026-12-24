@@ -12,12 +12,15 @@ from tempfile import NamedTemporaryFile, mkdtemp
 
 from core import agents, doctor, usage
 from core.providers import Session, cancel, list_models, model_options, run_task
-from hooks import agy_hook
+from hooks import agy_hook, claude_hook
 
 
-PROVIDERS = ("codex", "antigravity", "opencode")
+PROVIDERS = ("codex", "antigravity", "opencode", "claude")
 TOOL_ROLES = ("research", "image_generation", "computer_use")
 ROLES = ("chief", "reasoning", "execution", "debugging", "testing", *TOOL_ROLES)
+# Tools that keep a role profile of their own, and the hook that brings it into their chats. Codex has its panel.
+HOSTS = {"antigravity": agy_hook, "claude": claude_hook}
+HOST_NAMES = {"antigravity": "Antigravity", "claude": "Claude Code"}
 OLD_CHIEF = "chef"  # Name of the chief role in plans and profiles saved before it was renamed.
 ANALYSIS_MODEL = "gpt-6.2-astra"
 WRITING_MODEL = "gpt-6.2-sol"
@@ -62,6 +65,11 @@ def validate_model(selection, label):
         require(selection["effort"] in efforts, f"{label} için effort geçersiz.")
 
 
+def check_role(provider, role, label):
+    require(provider != "claude" or role not in ("image_generation", "computer_use"),
+            f"{label} için Claude kullanılamaz. Burada görsel üretme ve arayüz aracı yok.")
+
+
 def role_name(value):
     return "chief" if value == OLD_CHIEF else value
 
@@ -85,20 +93,21 @@ def validate_role_models(assignments):
             selection["provider"] != "opencode" or role == "execution",
             f"{role} rolü için OpenCode kullanılamaz. OpenCode yalnızca execution rolü içindir.",
         )
+        check_role(selection["provider"], role, f"{role} rolü")
     return assignments
 
 
-def agy_profile_path(override=None):
-    if override is not None:
-        return Path(override).expanduser().resolve()
-    return agy_hook.profile_path()
+def profile_host(chosen=None):
+    """The tool whose profile a command means: the chosen one, that of the chat it runs in, or Antigravity."""
+    chats = agents.open_chats()
+    return chosen or ("claude" if set(chats) == {"claude"} else "antigravity")
 
 
-def load_agy_profile(path):
+def load_profile(path):
     if not path.exists():
         return {"active": False, "paused_by": None, "roles": {}}
     data = json.loads(path.read_text(encoding="utf-8"))
-    require(isinstance(data, dict), "Antigravity Orkestra profili bir JSON nesnesi olmalı.")
+    require(isinstance(data, dict), "Orkestra profili bir JSON nesnesi olmalı.")
     active = data.get("active", False)
     require(type(active) is bool, "active alanı true veya false olmalı.")
     paused_by = data.get("paused_by")
@@ -121,19 +130,19 @@ def load_codex_profile():
     return {"active": bool(roles) and not (home / "orchestra-paused").is_file(), "roles": roles}
 
 
-def save_agy_profile(path, state):
+def save_profile(host, path, state):
     normalized = {
         "active": bool(state["active"]) and bool(state["roles"]),
         "paused_by": state["paused_by"] if not state["active"] else None,
         "roles": state["roles"],
     }
-    # The hook pauses Orchestra when the user's model is no longer the one from this moment.
-    model = {"model_when_activated": agy_hook.selected_model()} if normalized["active"] else {}
+    # Antigravity's hook pauses Orchestra when the user's model is no longer the one from this moment.
+    model = {"model_when_activated": agy_hook.selected_model()} if host == "antigravity" and normalized["active"] else {}
     agy_hook.write_json(path, {**normalized, **model})
     return normalized
 
 
-def format_agy_profile(state):
+def format_profile(host, state):
     if state["active"] and state["roles"]:
         status = "Etkin"
     elif state["roles"] and state["paused_by"] == "model":
@@ -143,7 +152,7 @@ def format_agy_profile(state):
     else:
         status = "Kapalı (kayıtlı rol yok)"
     lines = [
-        f"Antigravity Orkestra: {status}",
+        f"{HOST_NAMES[host]} Orkestra: {status}",
         "",
         "| # | Rol | Sağlayıcı | Model | Efor |",
         "| --- | --- | --- | --- | --- |",
@@ -166,8 +175,9 @@ def format_agy_profile(state):
 
 
 def handle_roles_command(args):
-    path = agy_profile_path(args.file)
-    state = load_agy_profile(path)
+    host = profile_host(args.host)
+    path = args.file.expanduser().resolve() if args.file else HOSTS[host].profile_path()
+    state = load_profile(path)
     action = args.roles_action
 
     if action == "show":
@@ -180,39 +190,39 @@ def handle_roles_command(args):
         state["roles"][args.role] = selection
         state["active"] = True
         state["paused_by"] = None
-        state = save_agy_profile(path, state)
+        state = save_profile(host, path, state)
     elif action == "unset":
         state["roles"].pop(args.role, None)
         if not state["roles"]:
             state["active"] = False
             state["paused_by"] = None
-        state = save_agy_profile(path, state)
+        state = save_profile(host, path, state)
     elif action == "pause":
         state["active"] = False
         state["paused_by"] = args.reason
-        state = save_agy_profile(path, state)
+        state = save_profile(host, path, state)
     elif action == "resume":
-        require(bool(state["roles"]), "Etkinleştirilecek kayıtlı Antigravity rol ataması yok.")
+        require(bool(state["roles"]), f"Etkinleştirilecek kayıtlı {HOST_NAMES[host]} rol ataması yok.")
         state["active"] = True
         state["paused_by"] = None
-        state = save_agy_profile(path, state)
+        state = save_profile(host, path, state)
     elif action == "clear":
-        state = save_agy_profile(path, {"active": False, "paused_by": None, "roles": {}})
+        state = save_profile(host, path, {"active": False, "paused_by": None, "roles": {}})
 
     if args.json:
         print(json.dumps(state, ensure_ascii=False))
     else:
-        print(format_agy_profile(state))
-        if state["active"] and not agy_hook.is_installed():
+        print(format_profile(host, state))
+        if state["active"] and not HOSTS[host].is_installed():
             print("Not  Kanca kurulu değil. Sohbet Chief'e bağlanmaz ve /model seçimi Orkestra'yı duraklatmaz. "
-                  "Kurmak için: orkestra hook install", file=sys.stderr)
+                  f"Kurmak için: orkestra hook install --host {host}", file=sys.stderr)
     return 0
 
 
 def handle_agent_command(args):
     host, chat = agents.open_chat(args.host)
     agents.stop_with_the_turn(chat)
-    state = load_codex_profile() if host == "codex" else load_agy_profile(agy_profile_path())
+    state = load_codex_profile() if host == "codex" else load_profile(HOSTS[host].profile_path())
     require(state["active"], "Orkestra bu araçta kapalı veya duraklatılmış. İşi bu sohbetin modeliyle yap.")
     role = "chief" if args.command == "chief" else args.role
     require(role in state["roles"], f"{role} rolüne model atanmamış. Bu işi kendin yap.")
@@ -229,9 +239,9 @@ def handle_agent_command(args):
 
 def handle_doctor_command():
     profiles = {}
-    for tool, load in (("codex", load_codex_profile), ("antigravity", lambda: load_agy_profile(agy_profile_path()))):
+    for tool in ("codex", *HOSTS):
         try:
-            profiles[tool] = load()
+            profiles[tool] = load_codex_profile() if tool == "codex" else load_profile(HOSTS[tool].profile_path())
         except (OSError, ValueError) as error:
             profiles[tool] = error
     text, works = doctor.report(profiles)
@@ -282,6 +292,7 @@ def validate(data, plan_path):
                 task["role"] == "execution",
                 f"{task_id} için OpenCode yalnızca execution rolünde kullanılabilir.",
             )
+        check_role(task["provider"], role, task_id)
         for entry in files:
             relative = Path(entry)
             source = (workspace / relative).resolve()
@@ -331,6 +342,7 @@ def draft_tasks(goal, workspace, model, role_models=None, antigravity_fallback=F
             "Antigravity execution görevlerinde write true ise auto modunda, --sandbox içinde çalışma dizininde dosya düzenleyip güvenli komutlar çalıştırabilir; bu görevlerde files kullanma. "
             "Yazma izni olmayan görevleri hiçbir sağlayıcıya yazdırma. "
             "OpenCode yalnızca execution rolü içindir ve çalışma dizinindeki dosyaları düzenleyebilir. "
+            "Claude görevleri çalışma dizinini okuyup arayabilir; write true ise sandbox içinde dosya düzenler ve ağ erişimi olmadan komut çalıştırır. image_generation ve computer_use için Claude kullanma. "
             "Seçimleri dikkate al, görevin yazma gereksinimini koru. Rol seçimleri: "
             + json.dumps(role_models, ensure_ascii=False) + ". "
             + ("Chief olarak tüm ajanları yöneten kıdemli mühendissin. Her görev için kabul ölçütlerini "
@@ -433,12 +445,13 @@ def configure(tasks):
     for task in tasks:
         print(f"\n{task['id']}\n{task['prompt']}")
         old_provider = task["provider"]
-        provider = input(f"Sağlayıcı (codex/antigravity/opencode) [{old_provider}] ").strip() or old_provider
+        provider = input(f"Sağlayıcı ({'/'.join(PROVIDERS)}) [{old_provider}] ").strip() or old_provider
         require(provider in PROVIDERS, f"Bilinmeyen sağlayıcı. {provider}")
         require(
             provider != "opencode" or task.get("role", "execution") == "execution",
             f"{task['id']} için OpenCode yalnızca execution rolünde kullanılabilir.",
         )
+        check_role(provider, task.get("role"), task["id"])
         default = task["model"] if provider == old_provider else ""
         model = input(f"Model kimliği{f' [{default}]' if default else ''} ").strip() or default
         require(model, f"{task['id']} için model kimliği gerekli.")
@@ -581,7 +594,7 @@ def execute(tasks, workspace, plan_path, jobs, chief=None, goal=None):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Codex, Antigravity ve OpenCode görevlerini terminalden yönet.")
+    parser = argparse.ArgumentParser(description="Codex, Antigravity, OpenCode ve Claude Code görevlerini terminalden yönet.")
     commands = parser.add_subparsers(dest="command", required=True)
     for name, help_text in (
         ("new", "Örnek bir görev planı oluştur."),
@@ -607,8 +620,10 @@ def main():
 
     roles = commands.add_parser(
         "roles",
-        help="Antigravity için bağımsız Orkestra rol atamalarını ve durumunu yönet.",
+        help="Antigravity ve Claude Code için bağımsız Orkestra rol atamalarını ve durumunu yönet.",
     )
+    host_help = "Profilin ait olduğu araç. Varsayılan: Claude Code sohbetinde claude, başka yerde antigravity."
+    roles.add_argument("--host", choices=tuple(HOSTS), default=None, help=host_help)
     roles.add_argument("--file", type=Path, default=None, help="Profil JSON dosya yolu.")
     roles.add_argument("--json", action="store_true", help="Çıktıyı JSON olarak göster.")
     roles_sub = roles.add_subparsers(dest="roles_action", required=True)
@@ -634,13 +649,15 @@ def main():
         sub.add_argument("--new", action="store_true", help="Açık oturumu bırak ve yenisini başlat.")
         sub.add_argument("--host", choices=tuple(agents.CHAT_VARIABLES), help="Sohbetin açık olduğu araç.")
         sub.add_argument("--workspace", type=Path, default=Path.cwd(), help="Çalışma dizini.")
-    hook = commands.add_parser("hook", help="Antigravity sohbetini Chief'e bağlayan ve /model seçilince duraklatan kancayı yönet.")
+    hook = commands.add_parser("hook", help="Sohbeti Chief'e bağlayan ve /model seçilince duraklatan kancayı yönet.")
     hook.add_argument("action", choices=("install", "remove"))
+    hook.add_argument("--host", choices=tuple(HOSTS), default=None, help=host_help)
     used = commands.add_parser("usage", help="Rollerin token harcamasını ve kalan kotaları göster. Model çağırmaz.")
     used.add_argument("--days", type=int, default=7, metavar="GÜN", help="Kaç günün toplanacağı (varsayılan 7).")
     used.add_argument("--json", action="store_true", help="Yalnız harcamayı JSON olarak göster.")
     commands.add_parser("doctor", help="Kurulumu, rolleri, modelleri ve kotaları denetle. Model çağırmaz.")
     for sub in roles_sub.choices.values():
+        sub.add_argument("--host", choices=tuple(HOSTS), default=argparse.SUPPRESS, help=host_help)
         sub.add_argument("--file", type=Path, default=argparse.SUPPRESS, help="Profil JSON dosya yolu.")
         sub.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Çıktıyı JSON olarak göster.")
     args = parser.parse_args()
@@ -662,15 +679,16 @@ def main():
     if args.command == "doctor":
         return handle_doctor_command()
     if args.command == "hook":
+        host = profile_host(args.host)
+        tool = HOSTS[host]
         if args.action == "install":
-            agy_hook.install()
-            path = agy_profile_path()
-            state = load_agy_profile(path)
+            tool.install()
+            state = load_profile(tool.profile_path())
             if state["active"]:
-                save_agy_profile(path, state)  # Adds the current model to a profile from before the hook.
+                save_profile(host, tool.profile_path(), state)  # Adds the current model to a profile from before the hook.
         else:
-            agy_hook.remove()
-        print(agy_hook.hooks_path())
+            tool.remove()
+        print(tool.hooks_path())
         return 0
 
     path = args.file.expanduser().resolve()
@@ -717,7 +735,7 @@ def main():
     data = json.loads(path.read_text(encoding="utf-8"))
     workspace, tasks = validate(data, path)
     if args.command == "configure":
-        print("Kataloglar  orkestra models codex  |  orkestra models antigravity  |  orkestra models opencode")
+        print("Kataloglar  orkestra models codex  |  orkestra models antigravity  |  orkestra models opencode  |  orkestra models claude")
         configure(tasks)
         validate(data, path)
         save_plan(path, data, replace=True)

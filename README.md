@@ -1,6 +1,6 @@
 # Orchestra
 
-Let one model lead and give the rest of the work to others. You talk to the **Chief**, which directs up to seven subagents on **Codex CLI**, **Antigravity (`agy`)**, and **OpenCode (`opencode`)**, checks their results, and sends corrections back. You choose the model of every role. Orchestra can also run a written task plan from the terminal and collect the results in one place.
+Let one model lead and give the rest of the work to others. You talk to the **Chief**, which directs up to seven subagents on **Codex CLI**, **Antigravity (`agy`)**, **Claude Code (`claude`)**, and **OpenCode (`opencode`)**, checks their results, and sends corrections back. You choose the model of every role. Orchestra can also run a written task plan from the terminal and collect the results in one place.
 
 ## Quick Start
 
@@ -8,6 +8,7 @@ Clone the repository and run the commands below from the repository root (Python
 
 - **Codex** tasks use the `codex` CLI signed in with your ChatGPT account.
 - **Antigravity** tasks use the `agy` CLI signed in with your Antigravity account.
+- **Claude** tasks use the `claude` CLI, version 2.1.259 or later, signed in with your own Claude account or an API key.
 - **OpenCode** tasks use the `opencode` CLI (dedicated to the `execution` role, using the models available in your local `opencode models` catalog).
 
 ```sh
@@ -15,6 +16,7 @@ Clone the repository and run the commands below from the repository root (Python
 ./orkestra models codex
 ./orkestra models antigravity
 ./orkestra models opencode
+./orkestra models claude
 ./orkestra configure plan.json
 ./orkestra run plan.json --dry-run
 ./orkestra run plan.json -j 2
@@ -45,12 +47,12 @@ The Chief works like a senior engineer. It answers you, does small jobs itself, 
 | Chief | Your open chat |
 | --- | --- |
 | On the tool you are using | Is the Chief. In Codex the chat switches to the Chief's model and effort, and roles on Codex become native subagents of the chat. |
-| On the other tool, such as a Gemini Chief in a Codex chat | Passes each of your messages on to the Chief's own session and shows its answer unchanged. The Chief directs all agents from there. |
+| On another tool, such as a Gemini Chief in a Codex chat | Passes each of your messages on to the Chief's own session and shows its answer unchanged. The Chief directs all agents from there. |
 | Not assigned | Leads with its own model. |
 
 Every role keeps **one session per chat**. A follow-up or a correction continues it, so no agent has to read the project again and you do not pay for a new start each time. The chat gets its instructions once, out of sight, and again only after the roles change or a long chat was summed up. Chat titles, resumed chats, and earlier prompts that you edit show only your own words.
 
-Two commands carry the messages. The models run them inside a Codex or Antigravity chat, which also identifies the sessions:
+Two commands carry the messages. The models run them inside a Codex, Antigravity, or Claude Code chat, which also identifies the sessions:
 
 ```sh
 ./orkestra agent testing 'Run the unit tests and report the failures' --write
@@ -58,15 +60,16 @@ Two commands carry the messages. The models run them inside a Codex or Antigravi
 ```
 
 - `agent` gives a role a message. The agent may change files and run commands only with `--write`. `--new` starts a fresh session for unrelated work.
-- `chief` takes your latest message to a Chief on the other tool, runs the agents it asks for, and prints its answer.
+- `chief` takes your latest message to a Chief on another tool, runs the agents it asks for, and prints its answer.
 - Codex asks for your approval the first time, because the providers can only be reached from outside its sandbox. You can allow each command permanently in that dialog.
-- Esc stops these commands and every agent they started. Their sessions stay open, so your next message continues the work. Native Codex subagents keep working after Esc, as they do without Orchestra. In Antigravity a command that runs longer than ten seconds becomes a background task, which you stop with `/tasks`.
+- Esc stops these commands and every agent they started. Their sessions stay open, so your next message continues the work. Native Codex subagents keep working after Esc, as they do without Orchestra. In Antigravity a command that runs longer than ten seconds becomes a background task, and in Claude Code these commands always run in the background. Stop them there with `/tasks`.
+- If you start one tool from inside a chat of another, both chats are visible to the command. `--host codex`, `--host antigravity`, or `--host claude` names the right one.
 - The sessions are recorded under `~/.orkestra/chats/` and forgotten after 30 days without use.
 
 Two safeguards do not depend on what an agent says or remembers:
 
 - **Changed files are measured.** After every `--write` message in a Git repository, Orchestra compares the project before and after and adds the changed files to the agent's answer, also when the agent failed halfway. The Chief sees at once when an agent reports an edit that never happened. Ignored files are not checked.
-- **Git commands that lose work are blocked.** Codex and Antigravity keep agents out of `.git` with their own sandbox. OpenCode has no sandbox, so Orchestra adds deny rules for commands such as `git reset --hard`, `git clean`, and a forced push to your own OpenCode settings. The rules read the text of a command: they stop a careless agent, not a script that hides the command.
+- **Git commands that lose work are blocked.** Codex, Antigravity, and Claude Code keep agents out of `.git` with their own sandbox. OpenCode has no sandbox, so Orchestra adds deny rules for commands such as `git reset --hard`, `git clean`, and a forced push to your own OpenCode settings. The rules read the text of a command: they stop a careless agent, not a script that hides the command.
 
 ### Check the Installation, Usage, and Quotas
 
@@ -77,23 +80,24 @@ Two safeguards do not depend on what an agent says or remembers:
 
 Neither command calls a model.
 
-- `doctor` checks the CLIs, the patched Codex and its `codex-code-mode-host`, the saved roles and whether their models are still offered, the Antigravity hook, the skill links, and the remaining quotas. It names a fix for each problem and exits with 1 if Orchestra cannot work.
-- `usage` adds up messages, tokens, and time per role and model, and shows the remaining Codex and Antigravity quotas. Add `--json` for the totals alone. It covers the messages sent with `agent` and `chief`. The open chat itself, native Codex subagents, and `orkestra run` are not included.
+- `doctor` checks the CLIs, the patched Codex and its `codex-code-mode-host`, the saved roles and whether their models are still offered, the Antigravity and Claude Code hooks, the skill links, and the remaining quotas. It names a fix for each problem and exits with 1 if Orchestra cannot work.
+- `usage` adds up messages, tokens, and time per role and model, and shows the remaining Codex, Antigravity, and Claude quotas. Add `--json` for the totals alone. It covers the messages sent with `agent` and `chief`. The open chat itself, native Codex subagents, and `orkestra run` are not included.
 - The counts come from `~/.orkestra/usage.jsonl`, which holds no message text. You can delete it at any time. The Codex quota is the one Codex noted after its last answer on this computer.
 
 ### Persistent Role Models & Provider Scope
 
-Choose a role, then pick a provider, model, and effort level. Model catalogs are read live from the installed `codex`, `agy`, and `opencode` CLIs:
+Choose a role, then pick a provider, model, and effort level. Model catalogs are read live from the installed `codex`, `agy`, and `opencode` CLIs. Claude Code has no such list, so its models are the aliases `fable`, `opus`, `sonnet`, and `haiku`, which always stand for the newest version:
 
 | Provider | CLI | Supported Roles | Notes |
 | --- | --- | --- | --- |
 | **Codex CLI** (`codex`) | `codex exec` | All roles | Supports read-only and workspace-write tasks plus effort selection |
 | **Antigravity CLI** (`agy`) | `agy -p` | All roles | Read-only tasks use isolated plan mode. Explicit write tasks use auto mode inside the workspace sandbox. |
 | **OpenCode CLI** (`opencode`) | `opencode run --standalone` | `execution` only | Lists models from `opencode models` with no effort prompt. Write tasks use `--auto`; other tasks run under an agent that can only read. |
+| **Claude Code** (`claude`) | `claude -p` | All except `image_generation` and `computer_use` | Runs in restricted mode without your hooks, plugins, and MCP servers. Read-only tasks can only read and search the project. Write tasks run commands in Claude Code's sandbox: no network, no writes outside the project or to `.git`. Only `research` may open web pages. |
 
 Selecting **Kaydet** (Save) persists your role assignments to Codex user settings, hands the open chat over to the Chief, and applies to future sessions, which start with the Chief's model. To clear a role, open it, choose **Atamayı kaldır**, and save. Any explicit model specified in a prompt overrides the saved role assignment. Codex started with `--model` keeps that model until you save roles again.
 
-**Chief** (`chief`) and **Computer Use** are optional roles supported on both **Codex** and **Antigravity** (including Gemini models).
+**Chief** (`chief`) and **Computer Use** are optional roles. The Chief runs on **Codex**, **Antigravity** (including Gemini models), or **Claude Code**, Computer Use on Codex or Antigravity.
 
 Antigravity supports all eight roles. Execution tasks can use it for workspace edits when the plan explicitly sets `"write": true`. Those tasks run in Antigravity `auto` mode with the terminal sandbox enabled: workspace edits are allowed and safe commands run in the sandbox; operations outside that policy can still require approval. Tasks without `write: true` remain read-only, use plan mode, and receive only the files listed in `files`, staged in a temporary directory. They cannot run commands or read your home folder. A write task cannot also use `files`. Image generation through `orkestra run` needs a task with `"write": true`, because plan mode only describes the image.
 
@@ -102,17 +106,19 @@ Antigravity supports all eight roles. Execution tasks can use it for workspace e
 
 ### Auto-Pause on `/model`
 
-On both Codex and Antigravity (`agy`), switching to a single model with `/model` after enabling Orchestra automatically pauses Orchestra so subsequent turns run purely on that selected model. Your saved roles stay, and chats that already received them are told to stop applying them:
+On Codex, Antigravity (`agy`), and Claude Code, switching to a single model with `/model` after enabling Orchestra automatically pauses Orchestra so subsequent turns run purely on that selected model. Your saved roles stay, and chats that already received them are told to stop applying them:
 
 - **In Codex:** `/model` pauses Orchestra. Open `/orchestra` and save again to resume. `/persistent` and `/goal` keep the current model and do not pause.
 - **In Antigravity (`agy`):** `agy` uses an independent profile (`~/.orkestra/agy-orchestra.json`) that is off by default. Install the hook once; it puts the Chief in charge of the chat, checks your model choice before every model call, and pauses the profile until you invoke `/orchestra` again. A single prompt on another model (`/model MODEL PROMPT`) counts as a choice too:
 
 ```sh
-./orkestra hook install   # adds one entry to ~/.gemini/config/hooks.json and keeps your other hooks
-./orkestra hook remove
+./orkestra hook install --host antigravity   # adds one entry to ~/.gemini/config/hooks.json and keeps your other hooks
+./orkestra hook remove --host antigravity
 ```
 
-The entry holds the full path of `hooks/agy_hook.py`. Run `./orkestra hook install` again after you move the checkout or update from a version that kept `agy_hook.py` in the root folder.
+The entry holds the full path of `hooks/agy_hook.py`. Run `./orkestra hook install --host antigravity` again after you move the checkout or update from a version that kept `agy_hook.py` in the root folder.
+
+- **In Claude Code:** the hook described [below](#orchestra-in-claude-code) pauses the Claude Code profile and tells you so. A change that Claude Code makes itself, such as a fallback to another model, does not pause anything.
 
 ### Role Benchmarks & Saved Model Sets
 
@@ -147,7 +153,7 @@ The default checkpoint is `$ORKESTRA_HOME/benchmark-matrix-checkpoint.json` (def
 
 ## Bidirectional Orchestra from Antigravity (`agy`)
 
-Antigravity sessions keep an independent Orchestra profile separate from Codex. Typing `/orchestra` in Antigravity (`agy`) displays the live 8-role assignments Markdown table and status directly in chat so roles can be viewed and updated conversationally without Codex's TUI panel. After `./orkestra hook install`, a chat that runs the Chief's model is the Chief; select that model with `/model` before you activate the roles. A chat on any other model passes your messages on to the Chief's own session.
+Antigravity sessions keep an independent Orchestra profile separate from Codex. Typing `/orchestra` in Antigravity (`agy`) displays the live 8-role assignments Markdown table and status directly in chat so roles can be viewed and updated conversationally without Codex's TUI panel. After `./orkestra hook install --host antigravity`, a chat that runs the Chief's model is the Chief; select that model with `/model` before you activate the roles. A chat on any other model passes your messages on to the Chief's own session.
 
 To use `/orchestra` in Antigravity and the delegation skills in both tools, symlink the bundled skills into `~/.agents/skills`:
 
@@ -161,7 +167,7 @@ for skill in orchestra antigravity-delegation codex-delegation opencode-delegati
 done
 ```
 
-Manage Antigravity's independent role profile from the terminal with `orkestra roles`:
+Manage Antigravity's independent role profile from the terminal with `orkestra roles`. Inside a Claude Code chat the same commands mean the Claude Code profile unless you add `--host antigravity`:
 
 ```sh
 ./orkestra roles show
@@ -172,6 +178,23 @@ Manage Antigravity's independent role profile from the terminal with `orkestra r
 ./orkestra roles resume
 ./orkestra roles clear
 ```
+
+## Orchestra in Claude Code
+
+Claude Code needs no patched build. Register the hook and link the skill once:
+
+```sh
+./orkestra hook install --host claude
+mkdir -p "$HOME/.claude/skills"
+ln -s "$(pwd -P)/.agents/skills/orchestra" "$HOME/.claude/skills/orchestra"
+```
+
+- Orchestra stays off until you assign roles. Type `/orchestra` in a chat to see the table of the eight roles, and assign, pause, or clear them in your own words. Its profile (`~/.orkestra/claude-orchestra.json`) is independent of Codex and Antigravity.
+- The same works from the terminal: `./orkestra roles --host claude set chief claude opus --effort high`.
+- The hook adds the Chief's instructions to a chat once, and again after the roles change or a long chat was summed up. You do not see them. A chat that runs the Chief's model, or any chat while no Chief is assigned, is the Chief. Every other chat passes your messages on. To lead a chat with another model, select it with `/model` before you activate the roles.
+- Claude Code asks for your approval the first time it runs `orkestra agent` or `orkestra chief`. You can allow the command permanently in that dialog.
+- The hook leaves `claude -p`, the Agent SDK, and subagents alone. It adds three entries to `~/.claude/settings.json` and keeps your other settings; `./orkestra hook remove --host claude` takes them out again. After you move the checkout, install it again.
+- Roles on Claude use your own Claude plan or API key. If you offer Orchestra to other people as a product, Anthropic asks for API keys instead of plan sign-ins; see its [legal and compliance page](https://code.claude.com/docs/en/legal-and-compliance).
 
 ## Using Orchestra in Codex
 
@@ -212,12 +235,12 @@ Reload with `source ~/.zshrc`, then run `codex` or `codex-orchestra` inside any 
 
 `workspace` is resolved relative to the plan file. Each entry in `tasks` contains `id`, `provider`, `model`, and `prompt`:
 
-- `provider`: `codex`, `antigravity`, or `opencode`.
+- `provider`: `codex`, `antigravity`, `opencode`, or `claude`.
 - `depends_on`: list of task IDs that must finish first. Dependency outputs are injected as context into downstream prompts, even across different providers.
 - `effort`: optional reasoning effort supported by the selected provider and model (not supported for `opencode`; optional for Antigravity models whose display name already pins an effort).
 - `write`: set `true` for tasks that edit workspace files (supported by all providers; write tasks run exclusively without concurrent siblings). Antigravity writes run in `auto` mode with `--sandbox` from the workspace. Its user and sandbox permission rules still apply.
 - `files`: Antigravity-only list of workspace-relative files copied into an isolated temporary directory for read-only review. Do not use it with `write: true`.
-- `role`: optional task role tag (`reasoning`, `execution`, `debugging`, `testing`, `research`, `image_generation`, `computer_use`). Tasks using `opencode` with a `role` must use `execution`. The supervisor is configured separately in the plan's top-level `chief` field.
+- `role`: optional task role tag (`reasoning`, `execution`, `debugging`, `testing`, `research`, `image_generation`, `computer_use`). Tasks using `opencode` with a `role` must use `execution`, and `claude` cannot take `image_generation` or `computer_use`. The supervisor is configured separately in the plan's top-level `chief` field.
 
 A `computer_use` task can use Codex or Antigravity: Codex requires a successful call to the `cua_repl` MCP `js` tool and a verified `UI_OK` result, while Antigravity requires a `UI_OK` result verified in an interactive UI tool.
 

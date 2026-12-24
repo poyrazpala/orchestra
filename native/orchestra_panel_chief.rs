@@ -389,7 +389,7 @@ impl ChatWidget {
             format!("{replaced}{told}")
         } else if chief_elsewhere.is_some() {
             format!(
-                "Bu mesaj da kaydedildi. Chief'e ilet ve yanıtını olduğu gibi göster: {} chief",
+                "Bu mesaj da kaydedildi. Chief'e ilet ve yanıtını olduğu gibi göster: {} chief --host codex",
                 quoted(&command)
             )
         } else {
@@ -446,7 +446,7 @@ impl ChatWidget {
              bağlantısı yazsın; computer_use gerçek arayüz aracını kullanıp sonucu ekrandan \
              doğrulasın.\n\
              - Diğer rollere, spawn_agent aracın yoksa hepsine, şu komutla iş ver: {} agent ROL \
-             'mesaj'\n  {} Dosya değiştirecek, komut veya test çalıştıracak ya da görsel üretecek \
+             'mesaj' --host codex\n  {} Dosya değiştirecek, komut veya test çalıştıracak ya da görsel üretecek \
              işte --write, rolün önceki işiyle ilgisi olmayan yeni işte --new ekle. Mesajda ' \
              yerine ’ yaz. {WAIT} Aynı mesajı ikinci kez gönderme.",
             RULES.trim(),
@@ -461,7 +461,7 @@ fn messenger_text(chief: &Assignment, command: &str) -> String {
         "Orkestra açık ve bu sohbetin Chief'i ayrı bir oturumda çalışıyor: {}. Sen yalnızca \
          aracısın. Kullanıcının mesajı iletilmek üzere kaydedildi. Şu komut onu Chief'e iletir ve \
          yanıtını yazar:\n\
-         {} chief\n\
+         {} chief --host codex\n\
          - {}\n\
          - İstek dosya değişikliği, komut veya test gerektiriyorsa --write ekle. Chief bu sohbeti \
          görmez: mesajda görsel ya da ek varsa veya daha önce burada başka bir iş konuşulduysa \

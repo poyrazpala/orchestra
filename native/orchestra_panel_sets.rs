@@ -147,8 +147,8 @@ pub(super) fn validate_assignments(roles: &Assignments) -> Result<(), String> {
             || a.effort
                 .as_ref()
                 .is_some_and(|e| e.trim().is_empty() || e.chars().any(char::is_control))
-            || (a.provider == Provider::OpenCode
-                && (*role != Role::Execution || a.effort.is_some()))
+            || a.provider.refuses(*role).is_some()
+            || (a.provider == Provider::OpenCode && a.effort.is_some())
     }) {
         return Err("Rol ataması geçersiz.".into());
     }

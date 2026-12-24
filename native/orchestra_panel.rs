@@ -100,6 +100,7 @@ pub(crate) enum Provider {
     Codex,
     Antigravity,
     OpenCode,
+    Claude,
 }
 
 impl Provider {
@@ -108,6 +109,7 @@ impl Provider {
             Self::Codex => "codex",
             Self::Antigravity => "antigravity",
             Self::OpenCode => "opencode",
+            Self::Claude => "claude",
         }
     }
 
@@ -116,6 +118,20 @@ impl Provider {
             Self::Codex => "Codex CLI",
             Self::Antigravity => "Antigravity CLI",
             Self::OpenCode => "OpenCode CLI",
+            Self::Claude => "Claude Code",
+        }
+    }
+
+    /// Why a role cannot use this tool. `orkestra` has the same rules.
+    fn refuses(self, role: Role) -> Option<&'static str> {
+        match self {
+            Self::OpenCode if role != Role::Execution => {
+                Some("OpenCode CLI yalnızca Execution rolü için kullanılır.")
+            }
+            Self::Claude if matches!(role, Role::ImageGeneration | Role::ComputerUse) => {
+                Some("Claude Code bu rolün aracını sunmaz.")
+            }
+            _ => None,
         }
     }
 }
@@ -498,16 +514,18 @@ impl ChatWidget {
             OrchestraPanelEvent::Providers(draft, role) => {
                 use OrchestraPanelEvent as E;
                 let mut items = Vec::new();
-                for provider in [Provider::Codex, Provider::Antigravity, Provider::OpenCode] {
+                for provider in [
+                    Provider::Codex,
+                    Provider::Antigravity,
+                    Provider::OpenCode,
+                    Provider::Claude,
+                ] {
                     let mut item = event_row(
                         provider.label(),
                         None,
                         E::Load(draft.clone(), role, provider),
                     );
-                    if role != Role::Execution && provider == Provider::OpenCode {
-                        item.disabled_reason =
-                            Some("OpenCode CLI yalnızca Execution rolü için kullanılır.".into());
-                    }
+                    item.disabled_reason = provider.refuses(role).map(Into::into);
                     items.push(item);
                 }
                 if draft.roles.contains_key(&role) {

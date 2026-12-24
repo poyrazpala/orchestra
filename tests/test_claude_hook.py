@@ -1,0 +1,273 @@
+"""The hook that ties a Claude Code chat to the Chief, run the way Claude Code runs it."""
+import tests  # Must stay first: isolates settings, tools and the network.
+
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+OPUS = {"provider": "claude", "model": "opus"}
+GEMINI = {"provider": "antigravity", "model": "gemini-a"}
+OTHER = {"type": "command", "command": "true"}
+
+
+class HookCase(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.home = Path(directory.name).resolve()
+        self.settings = self.home / ".claude" / "settings.json"
+        self.settings.parent.mkdir()
+        self.transcript = self.home / "transcript.jsonl"
+        self.profile = self.home / ".orkestra" / "claude-orchestra.json"
+        self.chat = self.home / ".orkestra" / "chats" / "claude" / "chat-1"
+        self.env = {**os.environ, "HOME": str(self.home), "CLAUDE_CODE_ENTRYPOINT": "cli"}
+        self.env.pop("ORKESTRA_HOME")
+
+    def orkestra(self, *args, code=0):
+        result = subprocess.run([sys.executable, str(ROOT / "orkestra"), *args, "--host", "claude"], env=self.env, text=True,
+                                capture_output=True, timeout=20)
+        self.assertEqual(result.returncode, code, result.stderr)
+        return result.stdout if code == 0 else result.stderr
+
+    def assign(self, **roles):
+        for role, selection in roles.items():
+            self.orkestra("roles", "set", role, selection["provider"], selection["model"])
+
+    def call(self, event, raw=None, **more):
+        """Run the hook for one event. Returns the text for the model and the whole answer."""
+        data = {"session_id": "chat-1", "transcript_path": str(self.transcript), "hook_event_name": event, **more}
+        result = subprocess.run([sys.executable, "-I", "-S", str(ROOT / "hooks/claude_hook.py")], env=self.env, text=True,
+                                input=json.dumps(data) if raw is None else raw, capture_output=True, timeout=20)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        answer = json.loads(result.stdout)
+        output = answer.get("hookSpecificOutput", {})
+        if output:
+            self.assertEqual((set(output), output["hookEventName"]), ({"hookEventName", "additionalContext"}, event))
+        return output.get("additionalContext", ""), answer
+
+    def open(self, model="claude-opus-5-6", source="startup"):
+        return self.call("SessionStart", source=source, **({"model": model} if model else {}))[0]
+
+    def say(self, prompt="Merhaba"):
+        return self.call("UserPromptSubmit", prompt=prompt)[0]
+
+    def switch(self, model, source="command"):
+        return self.call("PostModelSwitch", from_model="claude-opus-5-6", to_model=model, source=source)[1]
+
+    def waiting(self):
+        path = self.chat / "messages.jsonl"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def state(self):
+        return json.loads(self.orkestra("roles", "show", "--json"))
+
+
+class Chief(HookCase):
+    def test_chat_on_the_chiefs_model_leads_and_is_told_once(self):
+        self.assign(chief=OPUS, testing=GEMINI)
+        self.assertEqual(self.open(), "")
+        text = self.say()
+        self.assertIn("bu sohbetin Chief'i sensin", text)
+        self.assertIn("- testing: antigravity gemini-a", text)
+        self.assertIn(f"{ROOT / 'orkestra'} agent ROL 'mesaj' --host claude", text)
+        self.assertEqual((self.say("Devam"), self.say("<task-notification>"), self.waiting()), ("", "", []))
+
+    def test_chat_without_a_chief_leads_with_its_own_model(self):
+        self.assign(testing=GEMINI)
+        self.open("claude-haiku-5-5")
+        self.assertIn("Chief'i sensin", self.say())
+
+    def test_every_message_goes_to_a_chief_elsewhere(self):
+        for chief, model in ((GEMINI, "claude-opus-5-6"), (OPUS, "claude-haiku-5-5")):
+            with self.subTest(chief=chief):
+                shutil.rmtree(self.chat, ignore_errors=True)
+                self.assign(chief=chief)
+                self.open(model)
+                self.assertIn("Sen yalnızca aracısın", self.say("Bir"))
+                self.assertRegex(self.say("İki"), r"^Bu mesaj da kaydedildi\. .*orkestra chief --host claude$")
+                self.assertEqual(self.waiting(), ["Bir", "İki"])
+
+    def test_texts_that_the_user_did_not_write_are_not_passed_on(self):
+        self.assign(chief=GEMINI)
+        self.open()
+        self.say("Bir")
+        self.assertIn("kelimesi kelimesine", self.say("<task-notification>\n<task-id>x</task-id>"))
+        for text in ("<cross-session-message from=x>hi", "/orchestra"):
+            self.assertEqual(self.say(text), "")
+        self.assertEqual(self.waiting(), ["Bir"])
+        self.say("<b> etiketi ne demek?")
+        self.assertEqual(len(self.waiting()), 2)
+
+    def test_model_of_a_chat_that_was_open_before_is_taken_from_its_answers(self):
+        self.assign(chief=OPUS)
+        rows = [{"type": "assistant", "message": {"model": "claude-haiku-5-5"}},
+                {"type": "assistant", "message": {"model": "claude-opus-5-6"}, "isSidechain": True},
+                {"type": "assistant", "message": {"model": "<synthetic>"}}, {"type": "user", "message": "text"}]
+        self.transcript.write_text("".join(json.dumps(row) + "\n" for row in rows) + '{"type": "assist')
+        self.assertIn("yalnızca aracısın", self.say())
+
+    def test_settings_name_the_model_of_a_new_chat(self):
+        self.assign(chief=OPUS)
+        for model, text in (("opus", "sensin"), ("claude-opus-5-5[1m]", "sensin"), ("sonnet", "aracısın"), (None, "sensin")):
+            with self.subTest(model=model):
+                shutil.rmtree(self.chat, ignore_errors=True)
+                self.settings.write_text(json.dumps({"model": model} if model else {}))
+                self.open(None)
+                self.assertIn(text, self.say())
+
+    def test_changed_roles_and_a_summary_bring_the_text_again(self):
+        self.assign(chief=OPUS)
+        self.open()
+        self.assertNotIn("önceki Orkestra", self.say())
+        self.assign(testing=GEMINI)
+        self.assertRegex(self.say(), r"^Bu sohbetteki önceki Orkestra talimatlarının yerine.*\n.*Chief'i sensin")
+        self.assertEqual(self.open(source="resume"), "")
+        self.assertEqual(self.say(), "")
+        # A long turn goes on after the summary, so the text cannot wait for the next message.
+        self.assertIn("Chief'i sensin", self.open(source="compact"))
+        self.assertEqual(self.say(), "")
+        self.say("/orchestra")
+        self.assertIn("Chief'i sensin", self.say())
+
+
+class Pause(HookCase):
+    def test_choosing_a_model_pauses_and_every_chat_is_told_once(self):
+        self.assign(chief=OPUS)
+        self.open()
+        self.say()
+        self.assertIn("/orchestra", self.switch("claude-sonnet-5-6")["systemMessage"])
+        self.assertEqual({key: self.state()[key] for key in ("active", "paused_by")}, {"active": False, "paused_by": "model"})
+        self.assertIn("artık açık değil", self.say())
+        self.assertEqual(self.say(), "")
+        self.orkestra("roles", "resume")
+        self.assertIn("yalnızca aracısın", self.say())  # The chat stays on the model that the user has chosen.
+
+    def test_change_by_claude_code_itself_does_not_pause(self):
+        self.assign(chief=OPUS)
+        self.open()
+        self.say()
+        for source in ("auto", "resume"):
+            self.assertEqual(self.switch("claude-haiku-5-5", source), {})
+        self.assertTrue(self.state()["active"])
+        self.assertIn("yalnızca aracısın", self.say())
+
+    def test_other_ways_to_end_are_told_too(self):
+        for action in ("pause", "clear"):
+            with self.subTest(action=action):
+                self.assign(chief=OPUS)
+                self.open()
+                self.say()
+                self.orkestra("roles", action)
+                self.assertIn("artık açık değil", self.say())
+                self.assertEqual(self.say(), "")
+
+    def test_chat_without_orchestra_leaves_no_trace(self):
+        self.assign(chief=OPUS)
+        self.orkestra("roles", "pause")
+        self.assertEqual((self.open(), self.say(), self.switch("claude-haiku-5-5")), ("", "", {}))
+        self.assertFalse(self.chat.exists())
+
+
+class NeverInTheWay(HookCase):
+    def test_programs_agents_and_subagents_are_left_alone(self):
+        self.assign(chief=GEMINI)
+        for env in ({"ORKESTRA_TASK": "1"}, {"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}):
+            with self.subTest(env=env):
+                self.env.update(env)
+                self.assertEqual(self.say(), "")
+                self.env.pop("ORKESTRA_TASK", None)
+        self.env["CLAUDE_CODE_ENTRYPOINT"] = "cli"
+        self.assertEqual(self.call("UserPromptSubmit", prompt="x", agent_id="a")[1], {})
+        self.assertEqual(self.waiting(), [])
+
+    def test_missing_or_broken_input_and_profile(self):
+        self.assertEqual(self.say(), "")
+        self.assertFalse(self.profile.exists())
+        self.assign(chief=OPUS)
+        for raw in ("", "{", "[]", "null", "{}", '{"hook_event_name": "UserPromptSubmit"}'):
+            self.assertEqual(self.call("", raw=raw)[1], {})
+        self.assertEqual(self.call("UserPromptSubmit", prompt="x", session_id="../x")[1], {})
+        for content in ("", "[]", '{"active": true}', '{"active": true, "roles": "x"}'):
+            self.profile.write_text(content)
+            self.assertEqual(self.say(), "")
+
+
+class Registration(HookCase):
+    def installed(self):
+        return json.loads(self.settings.read_text())
+
+    def test_install_keeps_the_settings_and_remove_restores_them(self):
+        own = {"model": "opus", "hooks": {"Stop": [{"hooks": [OTHER]}], "UserPromptSubmit": [{"hooks": [OTHER]}]}}
+        self.settings.write_text(json.dumps(own))
+        for _ in range(2):  # Installing twice changes nothing.
+            self.assertEqual(self.orkestra("hook", "install").strip(), str(self.settings))
+            hooks = self.installed()["hooks"]
+            self.assertEqual({event: len(groups) for event, groups in hooks.items()},
+                             {"Stop": 1, "UserPromptSubmit": 2, "SessionStart": 1, "PostModelSwitch": 1})
+            self.assertEqual(hooks["UserPromptSubmit"][0], {"hooks": [OTHER]})
+        for _ in range(2):
+            self.orkestra("hook", "remove")
+            self.assertEqual(self.installed(), own)
+
+    def test_settings_without_hooks_come_back_as_they_were(self):
+        self.settings.write_text('{"theme": "auto"}')
+        self.orkestra("hook", "install")
+        self.orkestra("hook", "remove")
+        self.assertEqual(self.installed(), {"theme": "auto"})
+
+    def test_hook_of_an_older_checkout_is_replaced_and_its_neighbour_stays(self):
+        old = {"type": "command", "command": "python3 -I -S '/old place/hooks/claude_hook.py' || true"}
+        self.settings.write_text(json.dumps({"hooks": {"UserPromptSubmit": [{"matcher": "", "hooks": [old, OTHER]}]}}))
+        self.orkestra("hook", "install")
+        self.assertNotIn("old place", self.settings.read_text())
+        self.assertEqual(self.installed()["hooks"]["UserPromptSubmit"][0], {"matcher": "", "hooks": [OTHER]})
+
+    def test_broken_settings_are_not_overwritten(self):
+        for content in ("{ // comment", "[]", '{"hooks": []}', '{"hooks": {"Stop": {}}}'):
+            for action in ("install", "remove"):
+                with self.subTest(content=content, action=action):
+                    self.settings.write_text(content)
+                    self.orkestra("hook", action, code=2)
+                    self.assertEqual(self.settings.read_text(), content)
+
+    def test_registered_command_works_from_any_folder_and_never_blocks_a_message(self):
+        copy = self.home / "it's a \"copy\" $HOME"
+        for name in ("core", "hooks", "native"):
+            shutil.copytree(ROOT / name, copy / name)
+        shutil.copy2(ROOT / "orkestra", copy / "orkestra")
+        self.assign(chief=OPUS)
+        subprocess.run([sys.executable, str(copy / "orkestra"), "hook", "install", "--host", "claude"], env=self.env, check=True,
+                       capture_output=True, timeout=20)
+        # A module with a standard name in the current folder must not be loaded.
+        (self.settings.parent / "json.py").write_text("raise SystemExit('planted module was loaded')")
+        command = self.installed()["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"]
+        event = {"session_id": "chat-1", "transcript_path": "", "hook_event_name": "UserPromptSubmit", "prompt": "Merhaba"}
+
+        def start():
+            return subprocess.run(["sh", "-c", command], cwd=self.settings.parent, env=self.env, text=True,
+                                  input=json.dumps(event), capture_output=True, timeout=20)
+
+        result = start()
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertIn("Chief'i sensin", json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"])
+        self.assertNotIn("hook install", self.warning())
+        # Code 2 would hold the message back, and Python ends with it when its file is gone.
+        shutil.rmtree(copy)
+        result = start()
+        self.assertEqual((result.returncode, result.stdout), (0, ""))
+        self.assertIn("hook install --host claude", self.warning())
+
+    def warning(self):
+        return subprocess.run([sys.executable, str(ROOT / "orkestra"), "roles", "--host", "claude", "show"], env=self.env,
+                              text=True, capture_output=True, timeout=20).stderr
+
+
+if __name__ == "__main__":
+    unittest.main()

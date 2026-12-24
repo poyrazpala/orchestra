@@ -5,11 +5,11 @@ description: Use when the user explicitly selects Orchestra to assign providers,
 
 # Orchestra
 
-Work with the models that the user has assigned to roles across **Codex**, **Antigravity (`agy`)**, and **OpenCode (`opencode`)**. The Chief is the model the user talks to; the other seven roles are its subagents. Keep the original request and its scope. For a standalone assignment request, report the assignments and stop. This skill never creates or previews a plan or launches the Orkestra plan runner.
+Work with the models that the user has assigned to roles across **Codex**, **Antigravity (`agy`)**, **Claude Code (`claude`)**, and **OpenCode (`opencode`)**. The Chief is the model the user talks to; the other seven roles are its subagents. Keep the original request and its scope. For a standalone assignment request, report the assignments and stop. This skill never creates or previews a plan or launches the Orkestra plan runner.
 
 | Role | Work |
 | --- | --- |
-| `chief` | Talks to the user, leads the work, and directs the other roles (Codex or Antigravity) |
+| `chief` | Talks to the user, leads the work, and directs the other roles (Codex, Antigravity, or Claude) |
 | `reasoning` | Analysis, ideation, and evaluating options |
 | `execution` | Implementation, editing, and other hands-on work |
 | `debugging` | Diagnosing bugs and failures |
@@ -20,10 +20,10 @@ Work with the models that the user has assigned to roles across **Codex**, **Ant
 
 ## Chief and Subagents
 
-While Orchestra is active, the terminal tells the chat who its Chief is, which agents it has, and which command reaches them. In Codex these instructions stand in front of the user's message, in Antigravity they arrive as an `[ORKESTRA_CHIEF]` system message. Follow them. They cover three cases:
+While Orchestra is active, the terminal tells the chat who its Chief is, which agents it has, and which command reaches them. In Codex these instructions stand in front of the user's message, in Antigravity they arrive as an `[ORKESTRA_CHIEF]` system message, and in Claude Code a hook adds them next to the message. Follow them. They cover three cases:
 
 - **This chat is the Chief** (the Chief's model runs here, or no Chief is assigned). Lead like a senior engineer: answer the user, do small work yourself, give larger work to the matching role, judge each result by its evidence, and send corrections to the same agent. User instructions and permissions take precedence.
-- **The Chief runs in its own session** (its model belongs to the other tool, or the Antigravity chat runs another model). This chat is only a go-between: run `orkestra chief` for every user message and show the answer unchanged. The Chief directs the agents itself.
+- **The Chief runs in its own session** (its model belongs to another tool, or the Antigravity or Claude Code chat runs another model). This chat is only a go-between: run `orkestra chief` for every user message and show the answer unchanged. The Chief directs the agents itself.
 - **No instructions arrived** (Orchestra is paused or off). Work with the chat's own model.
 
 Every role keeps one session per chat, so a follow-up costs no new start:
@@ -32,7 +32,7 @@ Every role keeps one session per chat, so a follow-up costs no new start:
 - In Codex, roles on `codex` are the chat's own subagents: start each one once with `spawn_agent`, using the listed model and effort, then continue it with `followup_task`.
 - `orkestra chief` takes the user's stored messages to the Chief. Add `--write` when the request needs changes or commands, and `--note 'text'` for what the Chief cannot see, such as a picture or earlier work in this chat.
 
-Run both commands outside the sandbox, since they need the network and the provider's sign-in. They can take minutes: wait for the end and do not send the same message twice. Do not use the delegation skills, `codex exec`, `agy -p`, or `opencode run` for assigned roles, because each of those calls starts a new session.
+Run both commands outside the sandbox, since they need the network and the provider's sign-in. They can take minutes: wait for the end and do not send the same message twice. In Claude Code, start them with `run_in_background` and read the output file when the notification arrives. When a chat was started from inside another tool's chat, name your own with `--host codex`, `--host antigravity`, or `--host claude`. Do not use the delegation skills, `codex exec`, `agy -p`, `claude -p`, `opencode run`, or Claude Code's Agent tool for assigned roles, because each of those calls starts a new session.
 
 After a `--write` message the answer ends with an `[orkestra]` line that names the files Git saw changing. It is measured, not written by the agent: when it contradicts the agent's report, trust the line and ask the agent about it.
 
@@ -44,19 +44,21 @@ Use `computer_use` only when the selected provider session (Codex or Antigravity
 
 ## Independent Profiles
 
-Codex and Antigravity keep **independent** Orchestra profiles, so normal sessions on either tool are never coupled to the other:
+Codex, Antigravity, and Claude Code keep **independent** Orchestra profiles, so normal sessions on one tool are never coupled to another:
 
 - **In Codex:** the `/orchestra` panel saves the roles. Kaydet hands the open chat over to the Chief, and new chats start with the Chief's model.
 - **In Antigravity (`agy`):** Orchestra is **off by default**. Manage its profile with the checkout's `orkestra roles` CLI (`show`, `set`, `unset`, `pause`, `resume`, `clear`), resolved from this skill's real path. The hook that `orkestra hook install` registers puts the Chief in charge from the next message on. The chat itself is the Chief only while it runs the Chief's model, which the user selects with `/model` before activating the roles.
+- **In Claude Code:** Orchestra is **off by default** too. Its profile is `~/.orkestra/claude-orchestra.json`. Use the same `orkestra roles` commands with `--host claude`; `orkestra hook install --host claude` registers the hook. As in Antigravity, the chat is the Chief only while it runs the Chief's model or no Chief is assigned.
 
-OpenCode is restricted to `execution` and does not accept an effort.
+OpenCode is restricted to `execution` and does not accept an effort. Claude takes every role except `image_generation` and `computer_use`.
 
-## Auto-Disable on `/model` (Both Sides)
+## Auto-Disable on `/model` (Every Tool)
 
 If the user switches models with `/model` after setting up Orchestra, **Orchestra becomes disabled/paused until the user invokes `/orchestra` again**, so the user can run the entire task on that single selected model:
 
 - **In Codex:** Selecting a model via `/model` automatically pauses Codex's Orchestra until `/orchestra` is opened and saved again.
-- **In Antigravity (`agy`):** The hook that `orkestra hook install` registers pauses the saved profile and adds an `[ORKESTRA_PAUSED]` system message to the chat. If a `<USER_SETTINGS_CHANGE>` notification reports a `Model Selection` change after `/orchestra` was activated in the conversation and no such message follows, run `orkestra roles pause --reason model` yourself. In both cases immediately stop applying Orchestra role assignments and giving work to the agents, and handle all subsequent turns directly with the selected model until the user explicitly invokes `/orchestra` again.
+- **In Antigravity (`agy`):** The hook that `orkestra hook install` registers pauses the saved profile and adds an `[ORKESTRA_PAUSED]` system message to the chat. If a `<USER_SETTINGS_CHANGE>` notification reports a `Model Selection` change after `/orchestra` was activated in the conversation and no such message follows, run `orkestra roles pause --reason model` yourself. In every case immediately stop applying Orchestra role assignments and giving work to the agents, and handle all subsequent turns directly with the selected model until the user explicitly invokes `/orchestra` again.
+- **In Claude Code:** The hook that `orkestra hook install --host claude` registers pauses the saved profile, tells the user, and adds a text to every chat that had the roles. If the user reports that nothing was paused, run `orkestra roles pause --host claude --reason model` yourself.
 
 ## Rules & Interaction
 
@@ -64,14 +66,15 @@ Use only the roles relevant to the request. A task-specific selection overrides 
 
 Check that the selected provider has the tools the task requires. Research that needs external sources requires source access, and image generation requires an image-generation tool. If the selected provider, model, effort, or tool is unavailable, report the limitation and keep the recorded assignment.
 
-When the user explicitly asks to change model assignments in an existing file, edit only the requested assignments. When the user asks to see available models, resolve this skill's real path and use the checkout's `orkestra models codex`, `orkestra models antigravity`, or `orkestra models opencode`.
+When the user explicitly asks to change model assignments in an existing file, edit only the requested assignments. When the user asks to see available models, resolve this skill's real path and use the checkout's `orkestra models codex`, `orkestra models antigravity`, `orkestra models opencode`, or `orkestra models claude`.
 
-When `/orchestra` opens in Antigravity (`agy`):
+When `/orchestra` opens in Antigravity (`agy`) or Claude Code:
 
-Antigravity does not use Codex's native TUI panel, so `/orchestra` is managed directly in chat using a live Markdown table of Antigravity's independent profile (`~/.orkestra/agy-orchestra.json`), resolved through the checkout's `orkestra roles` CLI.
+These tools do not have Codex's native TUI panel, so `/orchestra` is managed directly in chat using a live Markdown table of the tool's own profile, resolved through the checkout's `orkestra roles` CLI. In Claude Code add `--host claude` to every `orkestra roles` command below, in Antigravity `--host antigravity`.
 
 - **Without a work request or new assignments (bare `/orchestra`):** Always run `orkestra roles show` (or `orkestra roles show --json`) and **immediately display the live 8-role Markdown table** (numbered 1–8: `chief`, `reasoning`, `execution`, `debugging`, `testing`, `research`, `image_generation`, `computer_use`, showing status, provider, model, effort, and `Atanmadı` for unassigned roles) directly in chat. Then concisely offer next actions in chat:
   - If saved roles exist and are paused, ask whether to resume (`orkestra roles resume`), update, or clear them.
-  - Otherwise invite the user to assign, change, or clear any role directly in chat (or ask to list available models via `orkestra models codex`, `orkestra models antigravity`, or `orkestra models opencode`).
+  - Otherwise invite the user to assign, change, or clear any role directly in chat (or ask to list available models via `orkestra models codex`, `orkestra models antigravity`, `orkestra models opencode`, or `orkestra models claude`).
 - **With new role assignments or profile actions** (setting, unsetting, pausing, resuming, or clearing roles): apply them via `orkestra roles set/unset/pause/resume/clear ...`, display the updated 8-role Markdown table and status directly in chat, and stop unless a work request is also included.
-- If sandbox restrictions block reading or writing `~/.orkestra/agy-orchestra.json` (`Operation not permitted`), re-run that single `orkestra roles ...` command outside the sandbox so the user's live profile is shown or updated accurately.
+- If the command notes that the hook is missing, offer to run `orkestra hook install` for this tool, because the roles have no effect in the chat without it.
+- If sandbox restrictions block reading or writing the profile in `~/.orkestra` (`Operation not permitted`), re-run that single `orkestra roles ...` command outside the sandbox so the user's live profile is shown or updated accurately.

@@ -4,12 +4,13 @@ Every message to an agent adds one line to usage.jsonl: when, which role and mod
 many tokens. The messages and the answers themselves are not written there.
 """
 from contextlib import suppress
-from datetime import datetime, timezone
+from datetime import datetime, timedelta
 import json
 import os
 from pathlib import Path
 import re
 import time
+from zoneinfo import ZoneInfo
 
 from core.providers import CATALOG_TIMEOUT, _executable, _invoke, _json_events
 from hooks.agy_hook import orkestra_home
@@ -19,6 +20,7 @@ TOKENS = ("input", "cached", "output")
 SESSIONS_READ = 5
 TAIL = 256 * 1024
 WINDOWS = {300: "5 saatlik", 10080: "haftalık"}
+CLAUDE_LIMIT = re.compile(r"Current (session|week)(?: \((.+?)\))?: (\d+)% used(?:.* resets (.+?) \((.+)\))?")
 AGY_LIMITS = {"weekly limit remaining": "haftalık", "five hour limit remaining": "5 saatlik"}
 
 
@@ -97,7 +99,32 @@ def antigravity_quota():
     return rows
 
 
-QUOTAS = {"codex": codex_quota, "antigravity": antigravity_quota}
+def _claude_reset(text, zone):
+    """When a limit starts anew, from a text such as `Dec 31 at 7pm`. None if it has another form."""
+    with suppress(ValueError, LookupError, OSError):
+        now = datetime.now(ZoneInfo(zone))
+        day, _, clock = text.partition(" at ")
+        when = datetime.strptime(f"{now.year} {day} {clock}", f"%Y %b %d %I{':%M' if ':' in clock else ''}%p").replace(tzinfo=now.tzinfo)
+        # The text has no year. A day in early January that is named in December belongs to the next one.
+        return (when if when > now - timedelta(days=30) else when.replace(year=now.year + 1)).timestamp()
+    return None
+
+
+def claude_quota():
+    """The limits of a Claude plan. An API key has none. The command answers without a model."""
+    result = _invoke([_executable("claude"), "-p", "--restricted", "--strict-mcp-config", "--no-session-persistence",
+                      "/usage"], timeout=CATALOG_TIMEOUT)
+    rows = []
+    for window, models, used, resets, zone in CLAUDE_LIMIT.findall(result.stdout):
+        name = "5 saatlik" if window == "session" else "haftalık"
+        rows.append({"provider": "claude", "name": name if models in ("", "all models") else f"{models}, {name}",
+                     "left": 100 - int(used), "resets": _claude_reset(resets, zone) if resets else None})
+    if not rows:
+        raise RuntimeError("claude /usage kota bilgisi vermedi.")
+    return rows
+
+
+QUOTAS = {"codex": codex_quota, "antigravity": antigravity_quota, "claude": claude_quota}
 
 
 def quota_line(row):

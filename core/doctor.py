@@ -8,7 +8,7 @@ import shutil
 from core import usage
 from core.providers import (_antigravity_model_entries, _executable, _invoke, _resolve_antigravity_model, list_models,
                             model_options)
-from hooks import agy_hook
+from hooks import agy_hook, claude_hook
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -16,7 +16,8 @@ PANEL = ROOT / ".orkestra/native/codex"
 SCRIPT_HOST = "codex-code-mode-host"
 OK, WARNING, PROBLEM = "✓", "!", "✗"
 LOW_QUOTA = 10
-RESUME = {"codex": "Codex'te /orchestra yaz ve Kaydet'i seç.", "antigravity": "orkestra roles resume"}
+RESUME = {"codex": "Codex'te /orchestra yaz ve Kaydet'i seç.", "antigravity": "orkestra roles resume --host antigravity",
+          "claude": "orkestra roles resume --host claude"}
 
 
 def check_tool(provider, used):
@@ -63,13 +64,19 @@ def check_panel():
 def check_profile(tool, state):
     if isinstance(state, Exception):
         return [(PROBLEM, f"{tool} rol kaydı okunamadı: {state}", "")]
+    if tool == "claude" and not state["roles"]:
+        return []  # Orchestra is an extra in Claude Code and stays off until the user wants it.
     if not state["roles"]:
         return [(WARNING, f"{tool} rolleri atanmamış.", "/orchestra")]
     if not state["active"]:
         return [(WARNING, f"{tool} rolleri duraklatılmış ({len(state['roles'])} rol kayıtlı).", RESUME[tool])]
     rows = [(OK, f"{tool} rolleri etkin ({len(state['roles'])} rol)", "")]
-    if tool == "antigravity" and not agy_hook.is_installed():
-        rows.append((PROBLEM, "agy kancası kurulu değil. Sohbet Chief'e bağlanmaz.", "orkestra hook install"))
+    hook = {"antigravity": agy_hook, "claude": claude_hook}.get(tool)
+    if hook and not hook.is_installed():
+        rows.append((PROBLEM, f"{tool} kancası kurulu değil. Sohbet Chief'e bağlanmaz.", f"orkestra hook install --host {tool}"))
+    if tool == "claude" and (claude_hook.config_folder() / "skills/orchestra").resolve() != ROOT / ".agents/skills/orchestra":
+        rows.append((WARNING, "claude /orchestra skill'i bağlı değil.",
+                     f"Beklenen bağlantı: {claude_hook.config_folder() / 'skills/orchestra'} -> {ROOT / '.agents/skills/orchestra'}"))
     return rows
 
 
@@ -85,6 +92,8 @@ def check_models(provider, choices):
                 _resolve_antigravity_model(model, effort, entries)
             except RuntimeError as error:
                 problem = str(error)
+        elif provider == "claude" and model.startswith("claude-"):
+            pass  # A full id. The catalogue only has the aliases.
         elif model not in efforts:
             problem = f"{model} artık {provider} kataloğunda yok."
         elif effort and efforts[model] and effort not in efforts[model]:
@@ -124,7 +133,7 @@ def report(profiles):
                for tool, state in profiles.items() if not isinstance(state, Exception)
                for role, selection in state["roles"].items()]
     used = {provider for _, _, provider, _, _ in choices}
-    checks = [*(("Araç", check_tool, provider, provider in used) for provider in ("codex", "antigravity", "opencode")),
+    checks = [*(("Araç", check_tool, provider, provider in used) for provider in ("codex", "antigravity", "opencode", "claude")),
               ("Panel", check_panel),
               *(("Roller", check_profile, tool, state) for tool, state in profiles.items()),
               *(("Modeller", check_models, provider, [(tool, role, model, effort) for tool, role, its, model, effort in choices

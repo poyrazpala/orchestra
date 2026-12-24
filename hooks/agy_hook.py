@@ -4,7 +4,8 @@
 Antigravity starts this file before every model call, after `orkestra hook install` has registered
 it. It reads a JSON description of the call from stdin and answers on stdout, where it can add a
 message to the chat. An error must never hold up the user's work, so it ends in an empty answer.
-It runs isolated and cannot import its neighbours; what they share with it is defined here.
+It runs isolated and cannot import its neighbours; what they and the hook for Claude Code share with it is
+defined here.
 """
 import hashlib
 import json
@@ -36,13 +37,13 @@ CHIEF = """Orkestra açık ve bu sohbetin Chief'i sensin: kullanıcıyla sen kon
 baştan sona sen yönetirsin. Alt ajanların (modellerini kullanıcı seçti):
 {agents}
 {rules}
-- Bir role iş vermek için şu komutu çalıştır: {command} agent ROL 'mesaj'
+- Bir role iş vermek için şu komutu çalıştır: {command} agent ROL 'mesaj' --host antigravity
   {outside} Dosya değiştirecek, komut veya test çalıştıracak ya da görsel üretecek işte --write, rolün önceki işiyle \
 ilgisi olmayan yeni işte --new ekle. Mesajda ' yerine ’ yaz. İş dakikalar sürebilir: komut bitene kadar bekle ve aynı \
 mesajı ikinci kez gönderme. Bu roller için invoke_subagent kullanma."""
 MESSENGER = """Orkestra açık ve bu sohbetin Chief'i ayrı bir oturumda çalışıyor: {chief}. Sen yalnızca aracısın. \
 Kullanıcının mesajı iletilmek üzere kaydedildi. Şu komut onu Chief'e iletir ve yanıtını yazar:
-{command} chief
+{command} chief --host antigravity
 - {outside}
 - İstek dosya değişikliği, komut veya test gerektiriyorsa --write ekle. Chief bu sohbeti görmez: mesajda görsel ya da \
 ek varsa veya daha önce burada başka bir iş konuşulduysa gerekenleri --note 'açıklama' ile anlat.
@@ -52,7 +53,7 @@ başlayan durum satırlarını gösterme. Hata çıkarsa hatayı göster. İşi 
 - Kullanıcının sonraki her mesajında da böyle yap."""
 # Its sandbox lets no provider through, and a first try inside it would cost a model call.
 OUTSIDE = "Komutu tek başına ve sandbox dışında çalıştır (BypassSandbox true)."
-NEXT_MESSAGE = "Bu mesaj da kaydedildi. Chief'e ilet ve yanıtını olduğu gibi göster: {command} chief"
+NEXT_MESSAGE = "Bu mesaj da kaydedildi. Chief'e ilet ve yanıtını olduğu gibi göster: {command} chief --host antigravity"
 
 
 def orkestra_home():
