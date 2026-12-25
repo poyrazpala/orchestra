@@ -15,7 +15,7 @@ import tempfile
 import time
 from typing import Any
 
-from core import providers
+from core import providers, system
 from benchmark.orchestra_benchmark import (
     BenchmarkValidationError,
     CandidateSpec,
@@ -142,12 +142,7 @@ def validate_candidate_in_catalog(
 
 def _signal_process_group(process: Any, sig: signal.Signals) -> bool:
     try:
-        if os.name == "posix":
-            os.killpg(process.pid, sig)
-        elif sig == signal.SIGTERM:
-            process.terminate()
-        else:
-            process.kill()
+        os.killpg(process.pid, sig)
     except ProcessLookupError:
         return False
     except PermissionError:
@@ -198,16 +193,8 @@ def _close_pipes(process: Any) -> None:
 
 def _terminate_and_reap(process: Any, grace_seconds: float) -> None:
     if os.name != "posix":
-        if process.poll() is not None:
-            return
-        _signal_process_group(process, signal.SIGTERM)
-        try:
-            process.wait(timeout=grace_seconds)
-            return
-        except subprocess.TimeoutExpired:
-            pass
-        _signal_process_group(process, signal.SIGKILL)
-        _reap_process(process, grace_seconds)
+        if process.poll() is None:
+            process.stop()
         return
 
     pgid = process.pid
@@ -601,7 +588,7 @@ class ProviderBenchmarkAdapter:
         timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
         catalog_loader: Callable[[str], Sequence[Mapping[str, Any]]] | None = None,
         executable_resolver: Callable[[str], str] | None = None,
-        popen_factory: Callable[..., Any] = subprocess.Popen,
+        popen_factory: Callable[..., Any] = system.Program,
         clock: Callable[[], float] = time.monotonic,
         terminate_grace_seconds: float = TERMINATE_GRACE_SECONDS,
     ) -> None:

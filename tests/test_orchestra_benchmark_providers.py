@@ -10,7 +10,7 @@ from pathlib import Path
 import signal
 import subprocess
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from benchmark.orchestra_benchmark import (
     BenchmarkValidationError,
@@ -670,6 +670,7 @@ class UsageLimitTests(unittest.TestCase):
 
 
 class ProcessLifecycleTests(unittest.TestCase):
+    @unittest.skipIf(tests.WINDOWS, "Windows has no process groups")
     def test_timeout_sends_term_then_kill_and_reaps(self):
         proc = _FakeProcess(
             pid=9001,
@@ -704,6 +705,7 @@ class ProcessLifecycleTests(unittest.TestCase):
         self.assertEqual(len(proc.wait_calls), 2)
         self.assertTrue(proc.stdin.closed and proc.stdout.closed and proc.stderr.closed)
 
+    @unittest.skipIf(tests.WINDOWS, "Windows has no process groups")
     def test_keyboard_interrupt_sends_term_then_kill_reaps_and_reraises(self):
         proc = _FakeProcess(
             pid=9002,
@@ -753,6 +755,7 @@ class ProcessLifecycleTests(unittest.TestCase):
         self.assertEqual(resp.latency_ms, 50)
         self.assertNotIn("SECRET_PATH_DETAIL", resp.error or "")
 
+    @unittest.skipIf(tests.WINDOWS, "Windows has no process groups")
     def test_leader_already_exited_still_signals_group_grace_and_kills(self):
         # Sub-case 1: leader already exited, child stays alive past grace -> SIGKILL sent.
         proc = _FakeProcess(pid=9003, returncode=0)
@@ -812,6 +815,7 @@ class ProcessLifecycleTests(unittest.TestCase):
         self.assertEqual(signals_gone, [(9006, signal.SIGTERM)])
         self.assertEqual(len(proc_gone.wait_calls), 1)
 
+    @unittest.skipIf(tests.WINDOWS, "Windows has no process groups")
     def test_leader_exits_immediately_on_term_still_kills_surviving_group(self):
         proc = _FakeProcess(pid=9004, returncode=None)
         signals: list[tuple[int, int | signal.Signals]] = []
@@ -836,24 +840,12 @@ class ProcessLifecycleTests(unittest.TestCase):
         self.assertEqual(len(proc.wait_calls), 1)
         self.assertTrue(sleeps and all(0.0 < s <= 0.05 for s in sleeps))
 
-    def test_windows_terminate_and_reap_preserves_existing_behavior(self):
-        done = _FakeProcess(pid=7001, returncode=0)
-        with patch("os.name", "nt"):
-            bp._terminate_and_reap(done, 0.1)
-        self.assertFalse(done.terminated)
-        self.assertFalse(done.killed)
-        self.assertEqual(done.wait_calls, [])
-
-        live = _FakeProcess(
-            pid=7002,
-            returncode=None,
-            wait_errors=[subprocess.TimeoutExpired(["fake"], 0.1)],
-        )
-        with patch("os.name", "nt"):
-            bp._terminate_and_reap(live, 0.1)
-        self.assertTrue(live.terminated)
-        self.assertTrue(live.killed)
-        self.assertEqual(len(live.wait_calls), 2)
+    def test_windows_stops_a_running_tool_with_its_programs(self):
+        for returncode, stops in ((0, 0), (None, 1)):
+            process = Mock(**{"poll.return_value": returncode})
+            with self.subTest(returncode=returncode), patch("os.name", "nt"):
+                bp._terminate_and_reap(process, 0.1)
+            self.assertEqual(process.stop.call_count, stops)
 
 
 class ProviderNormalizationIntegrationTests(unittest.TestCase):

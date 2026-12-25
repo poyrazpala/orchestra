@@ -1,13 +1,13 @@
 """Atomic checkpoints with one writer per matrix run."""
 
 from contextlib import contextmanager
-import fcntl
 import json
 import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from .orchestra_benchmark import BenchmarkValidationError, FORBIDDEN_STORE_FILENAMES
+from core import system
+from .orchestra_benchmark import BenchmarkValidationError, FORBIDDEN_STORE_FILENAMES, _fsync_directory
 from .orchestra_benchmark_cases import rename_role
 
 
@@ -20,10 +20,10 @@ def lock_checkpoint(path: Path):
         raise BenchmarkValidationError("Checkpoint path is reserved or is a symbolic link.")
     path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = path.with_name(path.name + ".lock")
-    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | system.PLAIN_FILE, 0o600)
     try:
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            system.lock(fd, wait=False)
         except BlockingIOError as exc:
             raise BenchmarkValidationError("Checkpoint is already in use.") from exc
         if path.is_symlink() or (path.exists() and not path.is_file()):
@@ -67,11 +67,7 @@ def save_checkpoint(path, state):
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, path)
-        fd = os.open(path.parent, os.O_RDONLY)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+        _fsync_directory(path.parent)
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)

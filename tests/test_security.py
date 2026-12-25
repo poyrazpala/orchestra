@@ -64,7 +64,6 @@ class SourceRules(unittest.TestCase):
             ("core/panel.py", "subprocess.check_output"), ("core/panel.py", "subprocess.run"),
             ("core/system.py", "subprocess.Popen"), ("core/system.py", "subprocess.run"), ("core/system.py", "os.kill"),
             ("core/system.py", "os.execv"),
-            ("benchmark/orchestra_benchmark_providers.py", "subprocess.Popen"),
             ("benchmark/orchestra_benchmark_providers.py", "os.killpg"),
             # Reads a field whose name is written next to it.
             ("benchmark/orchestra_benchmark.py", "getattr"), ("benchmark/orchestra_benchmark_matrix_report.py", "getattr"),
