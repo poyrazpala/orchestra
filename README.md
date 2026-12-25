@@ -185,6 +185,28 @@ Use the call limit printed by your own plan. A live run uses the CLI sessions an
 
 The default checkpoint is `$ORCHESTRA_HOME/benchmark-matrix-checkpoint.json` (default `~/.orchestra`). Rerun with the same catalogs, rates, timeout and checkpoint to resume. An interrupted call is counted in the budget and recorded as interrupted. When a provider reports a spent quota, the run stops without recording that call; run the same command again after the limit resets. The per-call timeout defaults to 180 seconds and can be set with `--timeout-seconds`. Use `--checkpoint PATH` with a new path to collect a fresh set of samples. A selection made with `--only` has a checkpoint of its own next to the default one. Leave out a model that your plan does not include, because its first call stops the run like a spent quota. Only `--publish` writes the qualified sets to `benchmark-results.json`. The panel can then preview and activate those sets.
 
+### Hard Tasks
+
+The questions of the matrix are short, and good models answer nearly all of them. `./benchmark/orchestra-hard` gives a model two harder tasks for each of the five roles:
+
+| Role | Tasks |
+| --- | --- |
+| `chief` | `plan`: shortest schedule for three agents and ten jobs; `log`: the state of eight work items from a log of commits, tests, reviews and reverts |
+| `reasoning` | `counting`: four exact counting problems; `houses`: a logic puzzle in which one of thirteen statements is false |
+| `execution` | `stock`: rework a small program to support expiry dates, reservations and returns; `merge`: a three-way merge of JSON documents |
+| `debugging` | `queue` and `calc`: find nine mistakes in each program, of which the report names only three |
+| `testing` | `limiter` and `share`: write tests that accept the right program and reject twenty wrong ones |
+
+```sh
+./benchmark/orchestra-hard list
+./benchmark/orchestra-hard run --max-calls 2 --candidate execution=claude:sonnet:medium
+# Only the finalists of a finished matrix run, each in its own role
+./benchmark/orchestra-hard run --max-calls 30 --finalists ~/.orchestra/benchmark-matrix-checkpoint.json
+./benchmark/orchestra-hard show
+```
+
+A model gets the files of a program in its message and returns the finished files. It has no tools and cannot change anything on your computer. The score is the share of the hidden checks that pass. They run the returned code in the macOS sandbox, without network, other programs, your home folder, or writing outside a temporary folder; other systems cannot run these tasks yet. The results and answers are saved in `~/.orchestra/benchmark-hard.json`, and answers that are there already are not asked again. `--repeats` asks every task several times, and `--parallel` makes up to four calls at the same time. These tasks use far more of your quota than the matrix, so start with one `--task`.
+
 ### Benchmark Results and Suggested Roles
 
 The Claude aliases stood for Opus 5.6, Sonnet 5.6, and Haiku 5.5. Every candidate answered the same 30 questions, six for each of the five roles. GPT models are not measured completely yet, and Claude Fable is missing because it needed paid usage credits on the plan in use.
