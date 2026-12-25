@@ -7,6 +7,7 @@ Rules:
 - A claimed job belongs to its worker until `now` reaches the end of the lease. From that moment on
   the worker has lost it, and the job waits again without a delay. Only the worker that holds a job
   can extend, complete or fail it; for others these calls return False and change nothing.
+- extend() moves the end of the lease to `now` + `lease`, but never to an earlier time than it has.
 - Every claim is one attempt. A job that fails, or whose lease ends, at its last attempt is dead.
 - After failed attempt n the job waits base_delay * 2 ** (n - 1), at most max_delay.
 - When a job is dead, every job that needs it, directly or through other jobs, is dead too.
