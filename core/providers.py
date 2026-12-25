@@ -8,17 +8,16 @@ import os
 from pathlib import Path
 import re
 import shutil
-import signal
 import subprocess
 import tempfile
-import time
 import uuid
+
+from core import system
 
 
 CATALOG_TIMEOUT = 30
 TASK_TIMEOUT = 900
 SESSION_TIMEOUT = 3600
-STOP_GRACE = 2
 LISTED_FILES = 200
 
 # Git commands that throw away work for good. Codex, Antigravity and Claude Code keep an agent out of `.git`
@@ -30,7 +29,7 @@ _LOSING_WORK = (
     "push --delete", "push * --delete",
 )
 
-_running: set[subprocess.Popen] = set()
+_running: set[system.Program] = set()
 _cancelled = False
 # Each tool prints the id in its first JSON line. Text from a model has escaped quotes and cannot match.
 _SESSION_KEYS = {"codex": "thread_id", "agy": "conversation_id", "opencode": "sessionID", "claude": "session_id"}
@@ -65,13 +64,14 @@ def _executable(provider: str) -> str:
     if not command:
         raise RuntimeError(f"Bilinmeyen sağlayıcı: {provider}")
     executable = shutil.which(command)
+    file = command + system.EXE
     if not executable and provider in ("antigravity", "claude"):
-        executable = shutil.which(str(Path.home() / ".local" / "bin" / command))
+        executable = shutil.which(str(Path.home() / ".local" / "bin" / file))
     if not executable and provider == "opencode":
         for candidate in (
-            Path.home() / ".opencode" / "bin" / command,
+            Path.home() / ".opencode" / "bin" / file,
             Path("/opt/homebrew/bin") / command,
-            Path.home() / ".local" / "bin" / command,
+            Path.home() / ".local" / "bin" / file,
         ):
             executable = shutil.which(str(candidate))
             if executable:
@@ -79,53 +79,6 @@ def _executable(provider: str) -> str:
     if not executable:
         raise RuntimeError(f"{command} komutu bulunamadı.")
     return str(Path(executable).absolute())
-
-
-def _signal(pid: int, number: int) -> bool:
-    try:
-        os.kill(pid, number)
-    except (ProcessLookupError, PermissionError):
-        return False
-    return True
-
-
-def _process_tree(root: int) -> list[int]:
-    """A program and everything it has started, also in other process groups."""
-    children = {}
-    try:
-        listing = subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True).stdout
-    except OSError:
-        listing = ""
-    for line in listing.splitlines():
-        pid, parent = map(int, line.split())
-        children.setdefault(parent, []).append(pid)
-    tree = [root]
-    for pid in tree:  # Grows while it is read.
-        tree.extend(children.get(pid, ()))
-    return tree
-
-
-def _stop(process: subprocess.Popen) -> None:
-    """Stop a tool and every program it has started.
-
-    The `codex` command is a wrapper and OpenCode moves its server to another process group, so
-    stopping only the first process or its group would leave the agent editing files.
-    """
-    tree, known = [], -1
-    while len(tree) > known:  # Freeze them first: a program started after the listing would escape.
-        known = len(tree)
-        tree = _process_tree(process.pid)
-        for pid in tree:
-            _signal(pid, signal.SIGSTOP)
-    for number in (signal.SIGTERM, signal.SIGKILL):
-        tree = [pid for pid in tree if _signal(pid, number)]
-        for pid in tree:
-            _signal(pid, signal.SIGCONT)
-        deadline = time.monotonic() + STOP_GRACE
-        while tree and time.monotonic() < deadline:
-            time.sleep(0.05)
-            process.poll()
-            tree = [pid for pid in tree if _signal(pid, 0)]
 
 
 def cancelled() -> bool:
@@ -137,7 +90,7 @@ def cancel() -> None:
     global _cancelled
     _cancelled = True
     for process in tuple(_running):
-        _stop(process)
+        process.stop()
 
 
 def _invoke(
@@ -149,10 +102,10 @@ def _invoke(
     env: dict[str, str] | None = None,
     session: Session | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    command = Path(args[0]).name
+    command = Path(args[0]).stem  # On Windows the name ends in .exe or .cmd.
     stdout = ""
     try:
-        with subprocess.Popen(
+        with system.Program(
             args,
             cwd=cwd,
             # Tells the /model hook and `orchestra` that this is not the user's own chat.
@@ -169,7 +122,7 @@ def _invoke(
                     raise RuntimeError(f"{command} başlatılmadı, çalışma iptal edildi.")
                 stdout, stderr = process.communicate(prompt, timeout=timeout)
             except BaseException:
-                _stop(process)
+                process.stop()
                 with suppress(subprocess.TimeoutExpired):
                     stdout, _ = process.communicate(timeout=1)
                 raise
@@ -187,7 +140,7 @@ def _invoke(
 
 
 def _process_error(result: subprocess.CompletedProcess[str], detail: str = "") -> RuntimeError:
-    command = Path(result.args[0]).name
+    command = Path(result.args[0]).stem
     details = detail or result.stderr.strip() or result.stdout.strip()
     return RuntimeError(f"{command} çalıştırma hatası ({result.returncode}): {details[-1200:]}")
 
@@ -507,7 +460,7 @@ def _copy_selected_files(files: list[str], workspace: Path, directory: Path) -> 
 def _staging_root() -> str | None:
     """Folder for staged copies. It must be outside the home folder, which the agent cannot read."""
     inside_home = Path(tempfile.gettempdir()).resolve().is_relative_to(Path.home().resolve())
-    return "/tmp" if inside_home else None
+    return system.SHARED_FOLDER if inside_home else None
 
 
 def _project_files(workspace: Path) -> str:
@@ -721,6 +674,9 @@ def _run_claude(task: dict, workspace: Path, prompt: str, session: Session | Non
     tools = ["Read", "Grep", "Glob", *allowed]
     settings = {}
     if task.get("write", False):
+        if system.WINDOWS:
+            raise RuntimeError("Claude Code'un sandbox'ı Windows'ta yalnızca WSL2 içinde çalışır, bu yüzden Claude rolleri "
+                               "burada dosya değiştiremez. Yazma işini başka araçtaki bir role ver.")
         tools += ["Edit", "Write", "NotebookEdit", "Bash"]
         # Commands may write to the project only and reach no network. Without the sandbox none may run, so it is
         # the limit and every command may start in it. By itself it would still ask about one with `$?`.

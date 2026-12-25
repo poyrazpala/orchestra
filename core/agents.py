@@ -6,21 +6,19 @@ correction does not pay for a new start. When the Chief runs on another tool tha
 `orchestra chief` carries the user's message to the Chief's own session, runs the agents it asks
 for, and prints its answer.
 """
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import contextmanager, suppress
-import fcntl
 from itertools import groupby
 import json
 import os
 from pathlib import Path
 import re
 import shutil
-import signal
 import sys
 import threading
 import time
 
-from core import usage
+from core import system, usage
 from core.providers import CATALOG_TIMEOUT, Session, _invoke, cancel, cancelled, run_task
 from hooks.agy_hook import agent_name, chat_folder, chief_rules, roster
 
@@ -114,7 +112,7 @@ def stop_with_the_turn(chat):
     def watch():
         while stopped() == before:
             time.sleep(0.5)
-        signal.pthread_kill(threading.main_thread().ident, signal.SIGTERM)
+        system.interrupt()
 
     before = stopped()
     threading.Thread(target=watch, daemon=True).start()
@@ -127,7 +125,7 @@ def _turn(path):
         waiting = False
         while True:
             try:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                system.lock(handle, wait=False)
                 break
             except BlockingIOError:
                 if cancelled():
@@ -253,7 +251,10 @@ def _delegate(chat, roles, workspace, orders, write):
                     group.append(order)
                     if alone:
                         break
-                results += pool.map(run, group)
+                running = [pool.submit(run, order) for order in group]
+                while wait(running, timeout=0.5).not_done:  # Windows delivers Ctrl-C only between two waits.
+                    pass
+                results += [future.result() for future in running]
                 orders = orders[len(group):]
         except BaseException:
             cancel()  # The pool waits for running agents, and they would go on working.

@@ -62,7 +62,6 @@ class SourceRules(unittest.TestCase):
         self.assertEqual({(name, used) for name, tree in CODE.items() for used in mentions(tree) if risky.fullmatch(used)}, {
             ("core/panel.py", "os.execv"), ("core/panel.py", "subprocess.Popen"),
             ("core/panel.py", "subprocess.check_output"), ("core/panel.py", "subprocess.run"),
-            ("core/providers.py", "subprocess.Popen"), ("core/providers.py", "subprocess.run"), ("core/providers.py", "os.kill"),
             ("core/system.py", "subprocess.Popen"), ("core/system.py", "subprocess.run"), ("core/system.py", "os.kill"),
             ("core/system.py", "os.execv"),
             ("benchmark/orchestra_benchmark_providers.py", "subprocess.Popen"),
