@@ -112,6 +112,8 @@ Whether agents may work without a question is your decision, so Orchestra never 
   {"permissions": {"allow": ["Bash(/path/to/orchestra/orchestra agent *)"]}}
   ```
 
+  On Windows the command starts with Python, so the rule needs both paths as they stand in the refused command, for example `Bash(C:/path/to/python.exe C:/path/to/orchestra/orchestra agent *)`.
+
   Claude Code reads such a rule before the classifier. From then on nobody checks what the agents are told, so choose this only for projects where you would let them work alone. The limits in the table and the [two safeguards](#the-chief-and-its-subagents) stay in place.
 
 ### Persistent Role Models & Provider Scope
@@ -205,7 +207,7 @@ The questions of the matrix are short, and good models answer nearly all of them
 ./benchmark/orchestra-hard show
 ```
 
-A model gets the files of a program in its message and returns the finished files. It has no tools and cannot change anything on your computer. The score is the share of the hidden checks that pass. They run the returned code in the macOS sandbox, without network, other programs, your home folder, or writing outside a temporary folder; other systems cannot run these tasks yet. The results and answers are saved in `~/.orchestra/benchmark-hard.json`, and answers that are there already are not asked again. `--repeats` asks every task several times, and `--parallel` makes up to four calls at the same time. These tasks use far more of your quota than the matrix, so start with one `--task`.
+A model gets the files of a program in its message and returns the finished files. It has no tools and cannot change anything on your computer. The score is the share of the hidden checks that pass. They run the returned code in the macOS sandbox, without network, other programs, your home folder, or writing outside a temporary folder; with another system or a Python older than 3.12 only `list` and `show` work. The results and answers are saved in `~/.orchestra/benchmark-hard.json`, and answers that are there already are not asked again. `--repeats` asks every task several times, and `--parallel` makes up to four calls at the same time. These tasks use far more of your quota than the matrix, so start with one `--task`.
 
 ### Benchmark Results and Suggested Roles
 

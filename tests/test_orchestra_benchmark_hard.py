@@ -16,7 +16,7 @@ from benchmark.hard import cli, puzzles, sandbox
 from benchmark.hard.tasks import FOLDER, TASKS, bugs, damage, grade_program, read_folder, show_files
 from benchmark.orchestra_benchmark import ProviderLimitError, RawTrialResponse
 
-needs_sandbox = unittest.skipUnless(sandbox.available(), "needs sandbox-exec")
+needs_sandbox = unittest.skipIf(sandbox.problem(), sandbox.problem())
 
 
 def right(name):
@@ -232,9 +232,8 @@ class CommandLine(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
         self.store = self.folder / "hard.json"
-        available = patch.object(cli.sandbox, "available", return_value=True)
-        available.start()
-        self.addCleanup(available.stop)
+        self.problem = patch.object(cli.sandbox, "problem", return_value=None).start()
+        self.addCleanup(patch.stopall)
 
     def run_cli(self, *args, adapter=None):
         adapter = adapter or FakeAdapter()
@@ -273,6 +272,14 @@ class CommandLine(unittest.TestCase):
         self.assertEqual(adapter.calls, [("chief", "opus", "low", "plan")])
         path.write_text(json.dumps({"records": [job("chief", "opus", 0)]}))
         self.assertIn("no finalists", self.run_cli("run", "--max-calls", "9", "--finalists", str(path))[2])
+
+    def test_a_computer_that_cannot_run_answers_says_so_before_anything_else(self):
+        self.problem.return_value = "The hard tasks need something."
+        for args in (("run", "--max-calls", "9", "--finalists", "missing.json"), ("regrade",)):
+            with self.subTest(args=args):
+                code, _, err, adapter = self.run_cli(*args)
+                self.assertEqual((code, err, adapter.calls), (1, "error: The hard tasks need something.\n", []))
+        self.assertEqual([self.run_cli(command)[0] for command in ("list", "show")], [0, 0])
 
     def test_wrong_input(self):
         for args in (("--candidate", "boss=claude:opus"), ("--candidate", "chief=opus"), (), ("--parallel", "9")):

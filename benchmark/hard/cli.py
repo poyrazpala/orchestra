@@ -112,11 +112,9 @@ def run(args, path: Path, adapter=None) -> dict:
         raise BenchmarkValidationError("--repeats, --parallel or --timeout-seconds is out of range.")
     pairs = [parse_candidate(text) for text in args.candidate]
     for checkpoint in args.finalists:
-        pairs += read_finalists(checkpoint)
+        pairs += read_finalists(checkpoint.expanduser())
     if not pairs:
         raise BenchmarkValidationError("Name the models with --candidate or --finalists.")
-    if not sandbox.available():
-        raise BenchmarkValidationError("The hard tasks need sandbox-exec, which only macOS has.")
     adapter = adapter or ProviderBenchmarkAdapter(timeout_seconds=args.timeout_seconds)
     with lock_checkpoint(path):
         state = load(path)
@@ -199,6 +197,8 @@ def main(argv=None) -> int:
             for task in TASKS.values():
                 print(f"{task.role} {task.task_id}: {len(task.prompt)} characters")
             return 0
+        if args.command in ("run", "regrade") and (reason := sandbox.problem()):
+            raise BenchmarkValidationError(reason)
         if args.command == "regrade":
             with lock_checkpoint(path):
                 state = load(path)

@@ -56,14 +56,19 @@ def raises(kind, function):
 '''
 
 
-def available() -> bool:
-    return os.path.exists(SANDBOX_EXEC)
+def problem() -> str | None:
+    """Why the answers cannot run here, or None if they can."""
+    if not os.path.exists(SANDBOX_EXEC):
+        return "The hard tasks need sandbox-exec, which only macOS has."
+    if sys.version_info < (3, 12):
+        return "The hard tasks need Python 3.12 or newer, because the models may use its library."
+    return None
 
 
 def run(files: dict[str, str], main: str, timeout: float = 90.0):
     """Run `main` beside `files` and return what it passes to report(). None if it broke or took too long."""
-    if not available():
-        raise RuntimeError("The hard tasks need sandbox-exec, which only macOS has.")
+    if reason := problem():
+        raise RuntimeError(reason)
     with tempfile.TemporaryDirectory(prefix="orchestra-hard-") as directory:
         work, mark = Path(directory).resolve(), secrets.token_hex(8)
         head = (
@@ -85,7 +90,7 @@ def run(files: dict[str, str], main: str, timeout: float = 90.0):
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
-            text=True,
+            encoding="utf-8",
             errors="replace",
         )
         try:
