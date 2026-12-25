@@ -129,6 +129,8 @@ Selecting **Kaydet** (Save) persists your role assignments to Codex user setting
 
 **Chief** (`chief`) and **Computer Use** are optional roles. The Chief runs on **Codex**, **Antigravity** (including Gemini models), or **Claude Code**, Computer Use on Codex or Antigravity.
 
+Claude cannot take two roles. It has no tool that generates images. It can control a computer, but [only in an interactive chat](https://code.claude.com/docs/en/computer-use), while Orchestra starts its agents in the background with `claude -p`. For such work on macOS, turn on `computer-use` under `/mcp` in your own Claude Code chat instead of assigning the role.
+
 Antigravity supports all eight roles. Execution tasks can use it for workspace edits when the plan explicitly sets `"write": true`. Those tasks run in Antigravity `auto` mode with the terminal sandbox enabled: workspace edits are allowed and safe commands run in the sandbox; operations outside that policy can still require approval. Tasks without `write: true` remain read-only, use plan mode, and receive only the files listed in `files`, staged in a temporary directory. They cannot run commands or read your home folder. A write task cannot also use `files`. Image generation through `orchestra run` needs a task with `"write": true`, because plan mode only describes the image.
 
 - User instructions and permissions take precedence over Chief decisions.
