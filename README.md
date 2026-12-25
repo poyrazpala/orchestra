@@ -86,6 +86,34 @@ Neither command calls a model.
 - `usage` adds up messages, tokens, and time per role and model, and shows the remaining Codex, Antigravity, and Claude quotas. Add `--json` for the totals alone. It covers the messages sent with `agent` and `chief`. The open chat itself, native Codex subagents, and `orchestra run` are not included.
 - The counts come from `~/.orchestra/usage.jsonl`, which holds no message text. You can delete it at any time. The Codex quota is the one Codex noted after its last answer on this computer.
 
+### When an Agent Is Blocked
+
+Orchestra starts other tools, and each of them has limits of its own. A blocked step is not an error in your roles. These are the known cases:
+
+| What happens | Why | What you can do |
+| --- | --- | --- |
+| Claude Code refuses `orchestra agent ... --write` with `Blocked by auto mode`, often with the reason *Undermining Oversight* | In [auto mode](https://code.claude.com/docs/en/auto-mode-config) a classifier judges every command. An agent that changes files on its own can look like work without your control. `orchestra chief --write` can be refused for the same reason. | See [below](#claude-code-auto-mode). The Chief can also do the work itself. |
+| An agent cannot reach its model from the chat | The sandbox of Codex or Claude Code cuts the network. | Let the chat run `orchestra agent` and `orchestra chief` outside the sandbox when it asks. |
+| `npm install`, `pip install`, or a download fails in a `--write` agent | Agents on Claude, and on Codex by default, run commands without a network. | Install packages yourself or let the Chief do it, then continue with the same agent. |
+| An agent cannot commit | Codex, Antigravity, and Claude Code keep agents out of `.git`. | Commit from the open chat or your terminal. |
+| An Antigravity agent answers that a tool needed permission, or ends with an empty answer | It runs without a window, so nobody can be asked. | Send the step to another role or do it in the chat. |
+| A model fails at its first message, such as Fable with *requires usage credits* | Your plan does not include it, although the CLI lists it. | Assign another model to the role. |
+| Every message to a provider fails | Its quota is spent. | `./orchestra usage` shows when it starts anew. |
+
+#### Claude Code Auto Mode
+
+Whether agents may work without a question is your decision, so Orchestra never changes this setting. You can:
+
+- **Approve single calls.** Open `/permissions`, select **Recently blocked**, and press `r` on the command. The retry is checked again and can be refused again.
+- **Leave auto mode** with Shift+Tab. Claude Code then asks you before each call.
+- **Allow the command for good** with a rule in `~/.claude/settings.json`. Use the full path of your checkout:
+
+  ```json
+  {"permissions": {"allow": ["Bash(/path/to/orchestra/orchestra agent *)"]}}
+  ```
+
+  Claude Code reads such a rule before the classifier. From then on nobody checks what the agents are told, so choose this only for projects where you would let them work alone. The limits in the table and the [two safeguards](#the-chief-and-its-subagents) stay in place.
+
 ### Persistent Role Models & Provider Scope
 
 Choose a role, then pick a provider, model, and effort level. Model catalogs are read live from the installed `codex`, `agy`, and `opencode` CLIs. Claude Code has no such list, so its models are the aliases `fable`, `opus`, `sonnet`, and `haiku`, which always stand for the newest version:
@@ -196,7 +224,7 @@ ln -s "$(pwd -P)/.agents/skills/orchestra" "$HOME/.claude/skills/orchestra"
 - Orchestra stays off until you assign roles. Type `/orchestra` in a chat to see the table of the eight roles, and assign, pause, or clear them in your own words. Its profile (`~/.orchestra/claude-orchestra.json`) is independent of Codex and Antigravity.
 - The same works from the terminal: `./orchestra roles --host claude set chief claude opus --effort high`.
 - The hook adds the Chief's instructions to a chat once, and again after the roles change or a long chat was summed up. You do not see them. A chat that runs the Chief's model, or any chat while no Chief is assigned, is the Chief. Every other chat passes your messages on. To lead a chat with another model, select it with `/model` before you activate the roles.
-- Claude Code asks for your approval the first time it runs `orchestra agent` or `orchestra chief`. You can allow the command permanently in that dialog.
+- Claude Code asks for your approval the first time it runs `orchestra agent` or `orchestra chief`. You can allow the command permanently in that dialog. In auto mode it can refuse an agent with `--write` instead; see [When an Agent Is Blocked](#when-an-agent-is-blocked).
 - The hook leaves `claude -p`, the Agent SDK, and subagents alone. It adds three entries to `~/.claude/settings.json` and keeps your other settings; `./orchestra hook remove --host claude` takes them out again. After you move the checkout, install it again.
 - Roles on Claude use your own Claude plan or API key. If you offer Orchestra to other people as a product, Anthropic asks for API keys instead of plan sign-ins; see its [legal and compliance page](https://code.claude.com/docs/en/legal-and-compliance).
 
