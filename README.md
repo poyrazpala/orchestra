@@ -112,7 +112,7 @@ Whether agents may work without a question is your decision, so Orchestra never 
   {"permissions": {"allow": ["Bash(/path/to/orchestra/orchestra agent *)"]}}
   ```
 
-  On Windows the command starts with Python, so the rule needs both paths as they stand in the refused command, for example `Bash(C:/path/to/python.exe C:/path/to/orchestra/orchestra agent *)`.
+  On Windows the command starts with Python, so the rule needs both paths as they stand in the refused command, for example `Bash(C:/path/to/python.exe C:/path/to/orchestra/orchestra agent *)`. If the refused call used the PowerShell tool, write `PowerShell(...)` instead of `Bash(...)`.
 
   Claude Code reads such a rule before the classifier. From then on nobody checks what the agents are told, so choose this only for projects where you would let them work alone. The limits in the table and the [two safeguards](#the-chief-and-its-subagents) stay in place.
 
@@ -420,7 +420,7 @@ python3 -m tests.run security launcher   # only files whose name contains a word
 
 The Python tests need no packages, use fake providers, and run on macOS, Linux, and Windows. They run with a temporary home folder, and a guard fails every test that reaches your settings, a real CLI, another running program, or the internet. `python3 -m tests.run --coverage` also measures line coverage after `pip install -r requirements-dev.txt`. The Rust tests build the patched Codex sources in `.orchestra/native`, which takes a while and needs about 20 GB of free disk space until the next `orchestra build` removes them.
 
-Every push runs the Python tests on Windows, Linux, and macOS with GitHub Actions (`.github/workflows/tests.yml`). A push that changes the panel also builds it for Windows and runs its tests there. A failure shows its output on the page of the run.
+Every push runs the Python tests on Windows and Linux with GitHub Actions (`.github/workflows/tests.yml`). The macOS job starts only by hand (**Actions > Tests > Run workflow**), because GitHub often has no free Mac and then marks the whole run as failed. A push that changes the panel also builds it for Windows and runs its tests there. A failure shows its output on the page of the run.
 
 ## License
 
