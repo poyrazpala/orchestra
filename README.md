@@ -203,11 +203,11 @@ ln -s "$(pwd -P)/.agents/skills/orchestra" "$HOME/.claude/skills/orchestra"
 All four bundled skills live under `.agents/skills/`:
 
 - `orchestra` (`.agents/skills/orchestra/SKILL.md`) explains the Chief and its subagents and manages the role assignments.
-- `antigravity-delegation` (`.agents/skills/antigravity-delegation/SKILL.md`) delegates a single scoped Antigravity task through `.agents/skills/antigravity-delegation/scripts/delegate.sh`; `--write` enables explicitly authorized workspace edits, while the default remains isolated and read-only.
+- `antigravity-delegation` (`.agents/skills/antigravity-delegation/SKILL.md`) delegates a single scoped Antigravity task through `.agents/skills/antigravity-delegation/scripts/delegate.py`; `--write` enables explicitly authorized workspace edits, while the default remains isolated and read-only.
 - `codex-delegation` (`.agents/skills/codex-delegation/SKILL.md`) delegates a single scoped task to Codex from Antigravity.
 - `opencode-delegation` (`.agents/skills/opencode-delegation/SKILL.md`) delegates a single implementation task to OpenCode.
 
-In Codex, select `orchestra` from `/skills` or write `$orchestra ...` to apply task-specific overrides. Use `/orchestra` to save persistent role models. The delegation skills are for one-off tasks outside the roles, since every call starts a new session. They can be invoked directly: `$antigravity-delegation ...` runs the standalone `scripts/delegate.sh` runner. By default it stages only explicitly listed workspace-relative `--file` inputs in an isolated temporary working directory. For an explicitly authorized edit, pass `--write`; do not combine it with `--file`. Follow up on a task with `--conversation <conversation_id>` to resume the same Antigravity session.
+In Codex, select `orchestra` from `/skills` or write `$orchestra ...` to apply task-specific overrides. Use `/orchestra` to save persistent role models. The delegation skills are for one-off tasks outside the roles, since every call starts a new session. They can be invoked directly: `$antigravity-delegation ...` runs the standalone `scripts/delegate.py` runner. By default it stages only explicitly listed workspace-relative `--file` inputs in an isolated temporary working directory. For an explicitly authorized edit, pass `--write`; do not combine it with `--file`. Follow up on a task with `--conversation <conversation_id>` to resume the same Antigravity session.
 
 ## Using `/orchestra` in Any Project
 

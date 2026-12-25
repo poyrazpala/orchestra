@@ -4,19 +4,19 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
 
 REPO = Path(__file__).resolve().parents[1]
-DELEGATE = REPO / ".agents/skills/antigravity-delegation/scripts/delegate.sh"
-FAKE = '''#!/usr/bin/env python3
-import json, os, pathlib, sys
+DELEGATE = REPO / ".agents/skills/antigravity-delegation/scripts/delegate.py"
+FAKE = '''import json, os, pathlib, sys
 
 args = sys.argv[1:]
 cwd = pathlib.Path.cwd()
 files = {
-    str(path.relative_to(cwd)): path.read_text()
+    path.relative_to(cwd).as_posix(): path.read_text()
     for path in sorted(cwd.rglob("*")) if path.is_file()
 }
 pathlib.Path(os.environ["TEST_AGY_LOG"]).write_text(
@@ -61,18 +61,17 @@ class AntigravityDelegation(unittest.TestCase):
             os.environ,
             PATH=f"{self.workspace}{os.pathsep}{os.environ['PATH']}",
             TEST_AGY_LOG=str(self.log),
-            TMPDIR=str(self.tmp),
+            TMPDIR=str(self.tmp),  # Windows reads TEMP.
+            TEMP=str(self.tmp),
             PYTHONDONTWRITEBYTECODE="1",
         )
-        executable = self.workspace / "agy"
-        executable.write_text(FAKE)
-        executable.chmod(0o755)
+        tests.program(self.workspace / "agy", FAKE)
         rules = {"permissions": {"deny": ["command(*)", f"read_file({os.environ['HOME']})"]}}
-        self.read_only = "--settings=" + json.dumps(rules, separators=(",", ":"))
+        self.read_only = "--settings=" + json.dumps(rules)
 
     def invoke(self, *args):
         return subprocess.run(
-            ["bash", str(DELEGATE), *args], cwd=self.workspace, env=self.env,
+            [sys.executable, str(DELEGATE), *args], cwd=self.workspace, env=self.env,
             text=True, capture_output=True, timeout=30,
         )
 
@@ -141,9 +140,9 @@ class AntigravityDelegation(unittest.TestCase):
         self.assertEqual(Path(log["cwd"]).resolve(), self.workspace.resolve())
 
     def test_staged_files_are_never_inside_the_home_folder_which_is_denied(self):
-        home = self.workspace / 'home "x"'
+        home = self.workspace / ("home x" if tests.WINDOWS else 'home "x"')
         (home / "tmp").mkdir(parents=True)
-        self.env.update(HOME=str(home), TMPDIR=str(home / "tmp"))
+        self.env.update(**tests.home(home), TMPDIR=str(home / "tmp"), TEMP=str(home / "tmp"))
         (self.workspace / "note.txt").write_text("note")
         result = self.invoke("run", "--file", "note.txt", "--", "Summarize")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -163,20 +162,24 @@ class AntigravityDelegation(unittest.TestCase):
         (self.workspace / "inside.txt").write_text("inside")
         (self.workspace / "link-out.txt").symlink_to(outside)
         cases = (
-            ("../outside.txt", "unsafe workspace-relative path"),
-            (str(outside), "unsafe workspace-relative path"),
-            ("sub/../../outside.txt", "unsafe workspace-relative path"),
-            ("link-out.txt", "outside the physical workspace"),
+            "../outside.txt", str(outside), "sub/../../outside.txt", "link-out.txt", "missing.txt", ".tmp",
         )
-        for relative, message in cases:
+        for relative in cases:
             with self.subTest(relative=relative):
                 if self.log.exists():
                     self.log.unlink()
                 result = self.invoke("run", "--file", relative, "--", "Review")
                 self.assertEqual(result.returncode, 2, result.stderr)
-                self.assertIn(message, result.stderr)
+                self.assertIn(f"kopyalanamadı: {relative}", result.stderr)
                 self.assertFalse(self.log.exists(), "agy must not run for rejected paths")
                 self.assertEqual(list(self.tmp.iterdir()), [])
+
+    def test_rejects_unclear_orders_without_invoking_agy(self):
+        for args in ((), ("run",), ("run", "--", " "), ("run", "--write", "--file", "a", "--", "Edit"),
+                     ("run", "--effort", "huge", "--", "Review"), ("run", "--", "two", "prompts"), ("run", "--mod", "m", "--", "p")):
+            with self.subTest(args=args):
+                self.assertEqual(self.invoke(*args).returncode, 2)
+                self.assertFalse(self.log.exists())
 
     def test_fails_cleanly_on_non_success_json(self):
         self.env["TEST_AGY_MODE"] = "not-success"

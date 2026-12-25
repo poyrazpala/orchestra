@@ -85,13 +85,23 @@ class SourceRules(unittest.TestCase):
         # The job objects and the short file names of Windows.
         self.assertEqual(found, {("core/system.py", "ctypes"), ("hooks/agy_hook.py", "ctypes")})
 
+    def test_every_text_file_is_read_and_written_as_utf8(self):
+        """Windows would use the code page of the country."""
+        for name, tree in CODE.items():
+            for call in (node for node in ast.walk(tree) if isinstance(node, ast.Call)):
+                used = ast.unparse(call.func)
+                mode = next((ast.unparse(arg) for arg in call.args[:2] if isinstance(arg, ast.Constant)), "")
+                if used.startswith(("os.", "tarfile.")) or used.rpartition(".")[2] not in ("open", "read_text", "write_text", "fdopen",
+                                                                                          "NamedTemporaryFile"):
+                    continue
+                with self.subTest(file=name, line=call.lineno):
+                    self.assertTrue("b" in mode or "encoding" in {keyword.arg for keyword in call.keywords}, ast.unparse(call))
+
     def test_no_command_passes_through_a_shell(self):
         for name, tree in CODE.items():
             for node in ast.walk(tree):
                 if isinstance(node, ast.keyword):
                     self.assertNotEqual(node.arg, "shell", f"{name}:{node.value.lineno}")
-        script = PRODUCT[".agents/skills/antigravity-delegation/scripts/delegate.sh"]
-        self.assertNotRegex(script, r"\b(eval|source|curl|wget|nc|base64)\b")
 
     def test_panel_starts_only_the_model_catalog_and_opens_no_connection(self):
         commands = [match for text in RUST.values() for match in re.findall(r"Command::new\(.*", text)]
@@ -132,7 +142,7 @@ class PublishedFiles(unittest.TestCase):
         self.assertEqual([name for name, path in FILES.items() if path.is_symlink()], [])
         self.assertEqual({name for name, path in FILES.items() if os.access(path, os.X_OK)}, {
             "orchestra", "benchmark/orchestra-benchmark", "benchmark/orchestra-matrix",
-            ".agents/skills/antigravity-delegation/scripts/delegate.sh",
+            ".agents/skills/antigravity-delegation/scripts/delegate.py",
         } if not tests.WINDOWS else set(FILES))  # Windows does not know such a mark.
 
 
