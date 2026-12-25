@@ -137,21 +137,23 @@ Use `./benchmark/orchestra-benchmark` (or `python3 -m benchmark`) to compare up 
 - **Optimize** first filters by correctness. It selects each provider's finalist with equal weights for elapsed time and reported tokens. It uses elapsed time to compare finalists from different providers. Run `optimize` to add or refresh this set from the saved benchmark without calling any models.
 - Inside Codex, `/orchestra` → **Kayıtlı model setleri** lets you preview a saved set merged over any unmeasured roles from your manual profile (`$CODEX_HOME/orchestra-role-models.json`). Selecting **Kaydet** writes the active snapshot to `$CODEX_HOME/orchestra-active-set.json` without overwriting the manual profile; choosing **Manuel** and saving removes the active overlay and restores your manual assignments.
 
-### Full GPT and Gemini matrix
+### Full GPT, Gemini and Claude matrix
 
-`./benchmark/orchestra-matrix plan` reads the Codex and Antigravity catalogs and prints the maximum call count. It runs zero model calls. The matrix includes the efforts advertised per GPT model and counts a Gemini variant with a fixed effort once. It covers the five roles listed above.
+`./benchmark/orchestra-matrix plan` reads the Codex, Antigravity and Claude Code catalogs and prints the maximum call count. It runs zero model calls. The matrix includes the efforts advertised per GPT and Claude model and counts a Gemini variant with a fixed effort once. It covers the five roles listed above.
 
 ```sh
 ./benchmark/orchestra-matrix plan
-# Example budget for a catalog with 70 model and effort combinations.
-./benchmark/orchestra-matrix run --max-calls 1230 --json
+# Example budget for a catalog with 90 model and effort combinations.
+./benchmark/orchestra-matrix run --max-calls 1530 --json
 # Resume the same checkpoint or publish its completed results to /orchestra.
-./benchmark/orchestra-matrix run --max-calls 1230 --publish
+./benchmark/orchestra-matrix run --max-calls 1530 --publish
+# Compare only the providers or models that you name.
+./benchmark/orchestra-matrix run --max-calls 405 --only claude:opus --only claude:sonnet --only claude:haiku
 ```
 
 Use the call limit printed by your own plan. A live run uses the CLI sessions and their provider quotas. The screen runs the three standard cases once per candidate. Up to three candidates per role advance to four runs of three separate finalist cases. Publishing requires at least 14 correct answers across the 15 trials for a candidate. The JSON report includes input, output and total tokens, median and p90 elapsed time, and provider errors. Missing measurements appear as `null`. Add `--rates rates.json` to report estimated USD costs where available.
 
-The default checkpoint is `$ORCHESTRA_HOME/benchmark-matrix-checkpoint.json` (default `~/.orchestra`). Rerun with the same catalogs, rates, timeout and checkpoint to resume. An interrupted call is counted in the budget and recorded as interrupted. When a provider reports a spent quota, the run stops without recording that call; run the same command again after the limit resets. The per-call timeout defaults to 180 seconds and can be set with `--timeout-seconds`. Use `--checkpoint PATH` with a new path to collect a fresh set of samples. Only `--publish` writes the qualified sets to `benchmark-results.json`. The panel can then preview and activate those sets.
+The default checkpoint is `$ORCHESTRA_HOME/benchmark-matrix-checkpoint.json` (default `~/.orchestra`). Rerun with the same catalogs, rates, timeout and checkpoint to resume. An interrupted call is counted in the budget and recorded as interrupted. When a provider reports a spent quota, the run stops without recording that call; run the same command again after the limit resets. The per-call timeout defaults to 180 seconds and can be set with `--timeout-seconds`. Use `--checkpoint PATH` with a new path to collect a fresh set of samples. A selection made with `--only` has a checkpoint of its own next to the default one. Leave out a model that your plan does not include, because its first call stops the run like a spent quota. Only `--publish` writes the qualified sets to `benchmark-results.json`. The panel can then preview and activate those sets.
 
 ## Bidirectional Orchestra from Antigravity (`agy`)
 

@@ -27,7 +27,7 @@ from benchmark.orchestra_benchmark_cases import (
 SCHEMA_VERSION = "2.0"
 DEFAULT_STORE_FILENAME = "benchmark-results.json"
 
-PROVIDERS: tuple[str, ...] = ("codex", "antigravity", "opencode")
+PROVIDERS: tuple[str, ...] = ("codex", "antigravity", "claude", "opencode")
 MAX_CANDIDATES_PER_ROLE = 3
 MIN_PASS_COUNT = 2
 LEGACY_PROFILES = ("quality", "token_savings", "economic")

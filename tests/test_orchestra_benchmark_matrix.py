@@ -67,13 +67,14 @@ class _MeasuredAdapter(_Adapter):
         )
 
 
-def _catalog(*, two_codex: bool = False) -> _Catalog:
+def _catalog(*, two_codex: bool = False, claude: bool = False) -> _Catalog:
     codex = [{"model": "gpt-alpha", "efforts": ["low", "medium", "persistent", "low"]}]
     if two_codex:
         codex.append({"model": "gpt-beta", "efforts": ["high"]})
     return _Catalog({
         "codex": codex,
         "antigravity": [{"model": "gemini-alpha", "efforts": ["low", "low"]}],
+        "claude": [{"model": "sonnet", "efforts": ["low"]}] if claude else [],
         # Other providers and models outside the requested families are excluded.
         "opencode": [{"model": "claude-alpha", "efforts": ["high"]}],
     })
@@ -81,21 +82,36 @@ def _catalog(*, two_codex: bool = False) -> _Catalog:
 
 class BenchmarkMatrixTests(unittest.TestCase):
     def test_plan_filters_families_deduplicates_and_counts_calls(self):
-        catalog = _catalog(two_codex=True)
+        catalog = _catalog(two_codex=True, claude=True)
         plan = build_plan(catalog_loader=catalog)
 
-        self.assertEqual(set(catalog.calls), {"codex", "antigravity"})
-        self.assertEqual(len(catalog.calls), 2)
+        self.assertEqual(sorted(catalog.calls), ["antigravity", "claude", "codex"])
         candidates = plan.candidates
         self.assertTrue(all(isinstance(candidate, bench.CandidateSpec) for candidate in candidates))
         ids = [candidate.candidate_id for candidate in candidates]
         self.assertEqual(len(ids), len(set(ids)))
         self.assertTrue(all(item.provider == "codex" and item.model.startswith("gpt-") or
-                            item.provider == "antigravity" and item.model.startswith("gemini-")
+                            item.provider == "antigravity" and item.model.startswith("gemini-") or
+                            item.provider == "claude" and item.model == "sonnet"
                             for item in candidates))
         self.assertTrue(any(item.effort == "persistent" for item in candidates))
+        self.assertIn(bench.CandidateSpec("claude", "sonnet", "low"), candidates)
         self.assertEqual(plan.screen_calls, len(candidates) * len(cases.BENCHMARK_ROLES) * 3)
         self.assertEqual(plan.max_calls, plan.screen_calls + len(cases.BENCHMARK_ROLES) * 3 * 4 * 3)
+
+    def test_only_limits_the_plan_to_providers_and_models(self):
+        catalog = _catalog(two_codex=True, claude=True)
+        plan = build_plan(catalog, only=("claude", "codex:gpt-beta"))
+        self.assertEqual(plan.candidates, (
+            bench.CandidateSpec("codex", "gpt-beta", "high"), bench.CandidateSpec("claude", "sonnet", "low"),
+        ))
+        # The other providers are not even asked, and their catalog does not count.
+        self.assertEqual(sorted(catalog.calls), ["claude", "codex"])
+        self.assertEqual(set(plan.catalog), {"claude", "codex"})
+        self.assertEqual(len(build_plan(catalog, only=("codex", "codex:gpt-beta")).candidates), 4)
+        for name, message in (("opencode", "no provider 'opencode'"), ("claude:opus", "no matrix model 'opus'")):
+            with self.subTest(name=name), self.assertRaisesRegex(bench.BenchmarkValidationError, message):
+                build_plan(catalog, only=(name,))
 
     def test_exact_call_budgets_for_four_and_five_flat_candidates(self):
         for count, screen, maximum in ((4, 60, 240), (5, 75, 255)):

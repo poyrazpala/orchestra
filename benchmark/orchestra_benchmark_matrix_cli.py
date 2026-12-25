@@ -4,6 +4,7 @@ import argparse
 from collections import Counter
 import json
 from pathlib import Path
+import re
 import sys
 
 from .orchestra_benchmark import (
@@ -20,7 +21,7 @@ from .orchestra_benchmark_matrix_report import create_matrix_run, summarize_meas
 
 def _make_parser():
     parser = argparse.ArgumentParser(
-        description="Compare catalog GPT and Gemini model/effort combinations across Orchestra roles."
+        description="Compare catalog GPT, Gemini and Claude model/effort combinations across Orchestra roles."
     )
     commands = parser.add_subparsers(dest="command", required=True)
     plan = commands.add_parser("plan", help="Show the call budget without running models.")
@@ -35,6 +36,11 @@ def _make_parser():
     run.add_argument("--rates", type=Path, help="Optional rates file for estimated USD costs.")
     run.add_argument("--publish", action="store_true", help="Save qualified model sets for /orchestra.")
     run.add_argument("--json", action="store_true", help="Include screening and finalist metrics.")
+    for command in (plan, run):
+        command.add_argument(
+            "--only", action="append", default=[], metavar="PROVIDER[:MODEL]",
+            help="Compare only this provider or model. Can be repeated.",
+        )
     return parser
 
 
@@ -57,10 +63,16 @@ def _print_report(rows):
         )
 
 
+def _checkpoint_name(only):
+    """A selection has its own file, so that it does not meet the calls of another plan."""
+    names = [re.sub(r"[^A-Za-z0-9.]+", "-", name) for name in sorted(set(only))]
+    return "-".join(["benchmark-matrix-checkpoint", *names]) + ".json"
+
+
 def main(argv=None):
     args = _make_parser().parse_args(argv)
     try:
-        plan = build_plan()
+        plan = build_plan(only=args.only)
         counts = {
             "combinations_by_provider": dict(Counter(
                 candidate.provider for candidate in plan.candidates
@@ -85,7 +97,7 @@ def main(argv=None):
         checkpoint = (
             args.checkpoint.expanduser()
             if args.checkpoint
-            else store_path.with_name("benchmark-matrix-checkpoint.json")
+            else store_path.with_name(_checkpoint_name(args.only))
         )
         if checkpoint.resolve() == store_path.resolve():
             raise BenchmarkCLIError("Choose a checkpoint path separate from benchmark-results.json.")

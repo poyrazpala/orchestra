@@ -33,6 +33,7 @@ class MatrixCommandTests(unittest.TestCase):
         catalog = {
             "codex": [{"model": "gpt-matrix-test", "efforts": ["high"]}],
             "antigravity": [{"model": "gemini-matrix-high", "efforts": []}],
+            "claude": [],
         }
         plan = build_plan(catalog.__getitem__)
 
@@ -86,6 +87,28 @@ class MatrixCommandTests(unittest.TestCase):
             self.assertEqual(refresh_optimized_profile(published).profiles, published.profiles)
             self.assertTrue(check_catalog(store_path=store, catalog_loader=catalog.__getitem__).matched)
             self.assertEqual(manual_file.read_bytes(), manual)
+
+    def test_a_selection_has_its_own_plan_and_checkpoint(self):
+        models = {"codex": "gpt-matrix-test", "antigravity": "gemini-matrix-high", "claude": "sonnet"}
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.dict(os.environ, {"ORCHESTRA_HOME": directory}),
+            patch("core.providers.model_options", side_effect=lambda name: [{"model": models[name], "efforts": []}]),
+            patch("benchmark.orchestra_benchmark_matrix_cli.run_matrix", return_value=()) as run,
+            redirect_stdout(StringIO()), redirect_stderr(StringIO()) as errors,
+        ):
+            for arguments, name, providers in (
+                ([], "benchmark-matrix-checkpoint.json", ["codex", "antigravity", "claude"]),
+                (["--only", "claude:sonnet", "--only", "antigravity"],
+                 "benchmark-matrix-checkpoint-antigravity-claude-sonnet.json", ["antigravity", "claude"]),
+            ):
+                with self.subTest(arguments=arguments):
+                    self.assertEqual(main(["run", "--max-calls", "1", *arguments]), 0)
+                    plan, checkpoint = run.call_args.args
+                    self.assertEqual([item.provider for item in plan.candidates], providers)
+                    self.assertEqual(checkpoint.name, name)
+            self.assertEqual(main(["plan", "--only", "opencode"]), 1)
+        self.assertIn("The matrix has no provider 'opencode'.", errors.getvalue())
 
     def test_spent_quota_explains_how_to_continue(self):
         with (

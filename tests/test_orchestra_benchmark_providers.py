@@ -23,6 +23,7 @@ from benchmark.orchestra_benchmark import (
     optimize_profiles,
 )
 from benchmark.orchestra_benchmark_cases import BenchmarkCase, list_case_ids
+from benchmark.orchestra_benchmark_cli import _sanitize_error
 import benchmark.orchestra_benchmark_providers as bp
 
 
@@ -120,6 +121,8 @@ def _sample_catalog(provider: str) -> list[dict]:
             {"model": "gemini-4-neon-high", "efforts": []},
             {"model": "gemini-pro-v2", "efforts": ["low", "medium", "high"]},
         ]
+    if provider == "claude":
+        return [{"model": "sonnet", "efforts": ["low", "high"]}]
     return [
         {"model": "opencode/big-pickle", "efforts": []},
     ]
@@ -641,6 +644,7 @@ class UsageLimitTests(unittest.TestCase):
 
     CODEX = {"type": "turn.failed", "error": {"message": "You\u2019ve hit your usage limit. Upgrade to Pro"}}
     OPENCODE = {"type": "error", "error": {"type": "provider.free-limit", "message": "Free usage limit reached."}}
+    CLAUDE = {"is_error": True, "api_error_status": 429, "result": "Fable 5.2 requires usage credits."}
 
     def run_with(self, provider: str, model: str, **process) -> RawTrialResponse:
         adapter = bp.ProviderBenchmarkAdapter(
@@ -657,6 +661,8 @@ class UsageLimitTests(unittest.TestCase):
              {"returncode": 1, "stdout": json.dumps({"status": "ERROR", "error": "RESOURCE_EXHAUSTED: quota"})}),
             ("antigravity", "gemini-4-neon-high", {"returncode": 1, "stderr": "HTTP 429 Too Many Requests"}),
             ("opencode", "opencode/big-pickle", {"returncode": 1, "stdout": json.dumps(self.OPENCODE)}),
+            ("claude", "sonnet", {"returncode": 1, "stdout": json.dumps(self.CLAUDE)}),
+            ("claude", "sonnet", {"returncode": 0, "stdout": json.dumps(self.CLAUDE)}),
         ):
             with self.subTest(provider=provider, process=process), \
                     self.assertRaisesRegex(ProviderLimitError, provider):
@@ -667,6 +673,69 @@ class UsageLimitTests(unittest.TestCase):
         self.assertEqual(response.error, "codex exited with code 1")
         answer = json.dumps({"status": "SUCCESS", "response": "The rate limit is 429 per hour."})
         self.assertIsNone(self.run_with("antigravity", "gemini-4-neon-high", stdout=answer).error)
+
+
+class ClaudeAdapterTests(unittest.TestCase):
+    USAGE = {"input_tokens": 2, "cache_creation_input_tokens": 1905, "cache_read_input_tokens": 649, "output_tokens": 17}
+
+    def answer(self, *, returncode=0, stdout=None, **payload):
+        captured = {}
+
+        def fake_popen(args, **kwargs):
+            captured.update(kwargs, args=list(args), process=_FakeProcess(
+                returncode=returncode, stdout=json.dumps(payload) if stdout is None else stdout))
+            return captured["process"]
+
+        adapter = bp.ProviderBenchmarkAdapter(
+            catalog_loader=_sample_catalog, executable_resolver=lambda _: "/fake/claude", popen_factory=fake_popen,
+        )
+        return adapter.run_case("execution", CandidateSpec("claude", "sonnet", "high"), _sample_case()), captured
+
+    def test_a_call_has_no_tools_and_none_of_the_users_settings(self):
+        with patch.dict(os.environ, {"CLAUDE_CODE_EFFORT_LEVEL": "max"}):
+            _, call = self.answer(result="ok", usage=self.USAGE)
+        args = call["args"]
+        for flag in ("-p", "--restricted", "--strict-mcp-config", "--no-session-persistence", "--disable-slash-commands"):
+            self.assertIn(flag, args)
+        for flag, value in (("--tools", ""), ("--permission-mode", "dontAsk"), ("--permission-prompts", "none"),
+                            ("--model", "sonnet"), ("--effort", "high"), ("--output-format", "json")):
+            self.assertEqual(args[args.index(flag) + 1], value)
+        self.assertEqual(call["process"].communicate_input, _sample_case().prompt)
+        self.assertNotIn(_sample_case().expected, " ".join(args))
+        self.assertEqual(call["env"]["ORCHESTRA_TASK"], "1")
+        # Claude Code would prefer this variable to the effort under test.
+        self.assertNotIn("CLAUDE_CODE_EFFORT_LEVEL", call["env"])
+        self.assertFalse(Path(call["cwd"]).exists())
+
+    def test_the_input_includes_the_cached_part_and_the_list_price_is_no_cost(self):
+        response, _ = self.answer(result=" ok ", usage=self.USAGE, total_cost_usd=0.0157178)
+        self.assertEqual((response.text, response.error), ("ok", None))
+        self.assertEqual((response.input_tokens, response.output_tokens, response.total_tokens), (2556, 17, 2573))
+        self.assertTrue(response.tokens_verified)
+        self.assertIsNone(response.cost_usd)
+
+    def test_an_incomplete_usage_stays_unknown(self):
+        for usage in (None, {}, {**self.USAGE, "output_tokens": -1}, {**self.USAGE, "cache_read_input_tokens": "649"},
+                      dict.fromkeys(self.USAGE, 0)):
+            with self.subTest(usage=usage):
+                response, _ = self.answer(result="ok", usage=usage)
+                self.assertIsNone(response.error)
+                self.assertEqual((response.input_tokens, response.output_tokens, response.total_tokens), (None,) * 3)
+                self.assertFalse(response.tokens_verified)
+
+    def test_every_error_has_a_fixed_text(self):
+        for process, error in (
+            ({"returncode": 1, "result": "secret"}, "claude exited with code 1"),
+            ({"is_error": True, "result": "secret"}, "claude reported an error"),
+            ({"stdout": "secret"}, "claude returned invalid JSON"),
+            ({"stdout": "[]"}, "claude returned invalid JSON"),
+            ({"result": " "}, "claude produced empty output"),
+            ({"result": None}, "claude produced empty output"),
+        ):
+            with self.subTest(process=process):
+                response, _ = self.answer(**process)
+                self.assertEqual((response.error, response.text), (error, ""))
+                self.assertEqual(_sanitize_error(error), error)
 
 
 class ProcessLifecycleTests(unittest.TestCase):
