@@ -6,7 +6,7 @@ from dataclasses import asdict, dataclass
 from math import inf
 from pathlib import Path
 from statistics import median
-from typing import Callable, Mapping
+from typing import Callable, Mapping, Sequence
 
 from .orchestra_benchmark import (
     BenchmarkValidationError,
@@ -27,7 +27,8 @@ from .orchestra_benchmark_providers import ProviderBenchmarkAdapter, validate_ca
 FINALIST_LIMIT = 3
 FINAL_ROUNDS = 4
 DEFAULT_MATRIX_TIMEOUT = 180
-_MODEL_PREFIXES = {"codex": "gpt-", "antigravity": "gemini-"}
+# Every tool with its own model family. The Claude catalog holds nothing but Claude models.
+_MODEL_PREFIXES = {"codex": "gpt-", "antigravity": "gemini-", "claude": ""}
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,12 +66,28 @@ class _Job:
         return Measurement(self.case.role, self.candidate, self.round_index, trial)
 
 
-def build_plan(catalog_loader: Callable | None = None) -> MatrixPlan:
-    catalog = snapshot_catalogs(tuple(_MODEL_PREFIXES), catalog_loader=catalog_loader)
+def build_plan(catalog_loader: Callable | None = None, only: Sequence[str] = ()) -> MatrixPlan:
+    """Plan every model, or those that `only` names as `provider` or `provider:model`."""
+    chosen = {}
+    for name in only:
+        provider, _, model = name.partition(":")
+        if provider not in _MODEL_PREFIXES:
+            raise BenchmarkValidationError(f"The matrix has no provider {provider!r}.")
+        chosen.setdefault(provider, set()).add(model)
+    prefixes = {
+        provider: prefix for provider, prefix in _MODEL_PREFIXES.items()
+        if not only or provider in chosen
+    }
+    catalog = snapshot_catalogs(tuple(prefixes), catalog_loader=catalog_loader)
     candidates = {}
-    for provider, prefix in _MODEL_PREFIXES.items():
+    for provider, prefix in prefixes.items():
+        models = {item["model"] for item in catalog[provider] if item["model"].startswith(prefix)}
+        # An empty name stands for the whole provider.
+        wanted = chosen.get(provider, {""})
+        if unknown := wanted - models - {""}:
+            raise BenchmarkValidationError(f"{provider} has no matrix model {min(unknown)!r}.")
         for item in catalog[provider]:
-            if not item["model"].startswith(prefix):
+            if item["model"] not in (models if "" in wanted else wanted):
                 continue
             for effort in item["efforts"] or [None]:
                 candidate = CandidateSpec(provider, item["model"], effort)
@@ -78,7 +95,7 @@ def build_plan(catalog_loader: Callable | None = None) -> MatrixPlan:
                 validate_candidate_in_catalog(candidate, catalog[provider])
                 candidates[candidate] = None
     if not candidates:
-        raise BenchmarkValidationError("No GPT or Gemini candidates are available in the CLI catalogs.")
+        raise BenchmarkValidationError("No GPT, Gemini or Claude candidates are available in the CLI catalogs.")
     count = len(candidates)
     screen_calls = count * sum(len(get_cases_for_role(role)) for role in BENCHMARK_ROLES)
     final_calls = (

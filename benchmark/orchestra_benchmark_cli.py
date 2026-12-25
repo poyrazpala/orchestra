@@ -54,7 +54,7 @@ COST_SOURCE_NOTE = (
 )
 
 _PROVIDER_ERROR_RE = re.compile(
-    r"^(?:codex|antigravity|opencode) (?:"
+    r"^(?:codex|antigravity|claude|opencode) (?:"
     r"failed to start|"
     r"timed out|"
     r"exited with code -?\d+|"

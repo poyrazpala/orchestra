@@ -69,6 +69,10 @@ class SourceRules(unittest.TestCase):
             # Reads a field whose name is written next to it.
             ("benchmark/orchestra_benchmark.py", "getattr"), ("benchmark/orchestra_benchmark_matrix_report.py", "getattr"),
             ("benchmark/orchestra_benchmark_providers.py", "getattr"),
+            # Starts the sandbox for the answers to the hard tasks.
+            ("benchmark/hard/sandbox.py", "subprocess.Popen"),
+            # Run only in this sandbox. They call a method whose name is written in the check.
+            ("benchmark/hard/tasks/queue/checks.py", "getattr"), ("benchmark/hard/tasks/stock/checks.py", "getattr"),
         })
 
     def test_only_harmless_standard_modules_are_imported(self):
@@ -77,12 +81,16 @@ class SourceRules(unittest.TestCase):
         hidden_code = {"pickle", "marshal", "shelve", "ctypes", "code", "codeop", "pty", "base64", "binascii", "codecs",
                        "zlib", "gzip", "bz2", "lzma", "zipimport"}
         allowed = (sys.stdlib_module_names - network - hidden_code) | {"core", "hooks", "benchmark"}
+        # The programs of the hard tasks import each other. They run only in the sandbox.
+        programs = {"stock", "merge3", "jobqueue", "calc", "limiter", "share"}
+        programs |= {f"ref_{name}" for name in programs} | {"sandbox_tools"}
         found = set()
         for name, tree in CODE.items():
+            known = allowed | programs if name.startswith("benchmark/hard/tasks/") else allowed
             for node in ast.walk(tree):
                 modules = ([alias.name for alias in node.names] if isinstance(node, ast.Import)
                            else [node.module] if isinstance(node, ast.ImportFrom) and not node.level else [])
-                found |= {(name, module) for module in modules if module.split(".")[0] not in allowed}
+                found |= {(name, module) for module in modules if module.split(".")[0] not in known}
         # The job objects and the short file names of Windows.
         self.assertEqual(found, {("core/system.py", "ctypes"), ("hooks/agy_hook.py", "ctypes")})
 
@@ -142,7 +150,7 @@ class PublishedFiles(unittest.TestCase):
     def test_nothing_points_outside_and_only_programs_can_be_started(self):
         self.assertEqual([name for name, path in FILES.items() if path.is_symlink()], [])
         self.assertEqual({name for name, path in FILES.items() if os.access(path, os.X_OK)}, {
-            "orchestra", "benchmark/orchestra-benchmark", "benchmark/orchestra-matrix",
+            "orchestra", "benchmark/orchestra-benchmark", "benchmark/orchestra-hard", "benchmark/orchestra-matrix",
             ".agents/skills/antigravity-delegation/scripts/delegate.py",
         } if not tests.WINDOWS else set(FILES))  # Windows does not know such a mark.
 

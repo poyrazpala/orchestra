@@ -86,6 +86,34 @@ Neither command calls a model.
 - `usage` adds up messages, tokens, and time per role and model, and shows the remaining Codex, Antigravity, and Claude quotas. Add `--json` for the totals alone. It covers the messages sent with `agent` and `chief`. The open chat itself, native Codex subagents, and `orchestra run` are not included.
 - The counts come from `~/.orchestra/usage.jsonl`, which holds no message text. You can delete it at any time. The Codex quota is the one Codex noted after its last answer on this computer.
 
+### When an Agent Is Blocked
+
+Orchestra starts other tools, and each of them has limits of its own. A blocked step is not an error in your roles. These are the known cases:
+
+| What happens | Why | What you can do |
+| --- | --- | --- |
+| Claude Code refuses `orchestra agent ... --write` with `Blocked by auto mode`, often with the reason *Undermining Oversight* | In [auto mode](https://code.claude.com/docs/en/auto-mode-config) a classifier judges every command. An agent that changes files on its own can look like work without your control. `orchestra chief --write` can be refused for the same reason. | See [below](#claude-code-auto-mode). The Chief can also do the work itself. |
+| An agent cannot reach its model from the chat | The sandbox of Codex or Claude Code cuts the network. | Let the chat run `orchestra agent` and `orchestra chief` outside the sandbox when it asks. |
+| `npm install`, `pip install`, or a download fails in a `--write` agent | Agents on Claude, and on Codex by default, run commands without a network. | Install packages yourself or let the Chief do it, then continue with the same agent. |
+| An agent cannot commit | Codex, Antigravity, and Claude Code keep agents out of `.git`. | Commit from the open chat or your terminal. |
+| An Antigravity agent answers that a tool needed permission, or ends with an empty answer | It runs without a window, so nobody can be asked. | Send the step to another role or do it in the chat. |
+| A model fails at its first message, such as Fable with *requires usage credits* | Your plan does not include it, although the CLI lists it. | Assign another model to the role. |
+| Every message to a provider fails | Its quota is spent. | `./orchestra usage` shows when it starts anew. |
+
+#### Claude Code Auto Mode
+
+Whether agents may work without a question is your decision, so Orchestra never changes this setting. You can:
+
+- **Approve single calls.** Open `/permissions`, select **Recently blocked**, and press `r` on the command. The retry is checked again and can be refused again.
+- **Leave auto mode** with Shift+Tab. Claude Code then asks you before each call.
+- **Allow the command for good** with a rule in `~/.claude/settings.json`. Use the full path of your checkout:
+
+  ```json
+  {"permissions": {"allow": ["Bash(/path/to/orchestra/orchestra agent *)"]}}
+  ```
+
+  Claude Code reads such a rule before the classifier. From then on nobody checks what the agents are told, so choose this only for projects where you would let them work alone. The limits in the table and the [two safeguards](#the-chief-and-its-subagents) stay in place.
+
 ### Persistent Role Models & Provider Scope
 
 Choose a role, then pick a provider, model, and effort level. Model catalogs are read live from the installed `codex`, `agy`, and `opencode` CLIs. Claude Code has no such list, so its models are the aliases `fable`, `opus`, `sonnet`, and `haiku`, which always stand for the newest version:
@@ -100,6 +128,8 @@ Choose a role, then pick a provider, model, and effort level. Model catalogs are
 Selecting **Kaydet** (Save) persists your role assignments to Codex user settings, hands the open chat over to the Chief, and applies to future sessions, which start with the Chief's model. To clear a role, open it, choose **Atamayı kaldır**, and save. Any explicit model specified in a prompt overrides the saved role assignment. Codex started with `--model` keeps that model until you save roles again.
 
 **Chief** (`chief`) and **Computer Use** are optional roles. The Chief runs on **Codex**, **Antigravity** (including Gemini models), or **Claude Code**, Computer Use on Codex or Antigravity.
+
+Claude cannot take two roles. It has no tool that generates images. It can control a computer, but [only in an interactive chat](https://code.claude.com/docs/en/computer-use), while Orchestra starts its agents in the background with `claude -p`. For such work on macOS, turn on `computer-use` under `/mcp` in your own Claude Code chat instead of assigning the role.
 
 Antigravity supports all eight roles. Execution tasks can use it for workspace edits when the plan explicitly sets `"write": true`. Those tasks run in Antigravity `auto` mode with the terminal sandbox enabled: workspace edits are allowed and safe commands run in the sandbox; operations outside that policy can still require approval. Tasks without `write: true` remain read-only, use plan mode, and receive only the files listed in `files`, staged in a temporary directory. They cannot run commands or read your home folder. A write task cannot also use `files`. Image generation through `orchestra run` needs a task with `"write": true`, because plan mode only describes the image.
 
@@ -137,21 +167,114 @@ Use `./benchmark/orchestra-benchmark` (or `python3 -m benchmark`) to compare up 
 - **Optimize** first filters by correctness. It selects each provider's finalist with equal weights for elapsed time and reported tokens. It uses elapsed time to compare finalists from different providers. Run `optimize` to add or refresh this set from the saved benchmark without calling any models.
 - Inside Codex, `/orchestra` → **Kayıtlı model setleri** lets you preview a saved set merged over any unmeasured roles from your manual profile (`$CODEX_HOME/orchestra-role-models.json`). Selecting **Kaydet** writes the active snapshot to `$CODEX_HOME/orchestra-active-set.json` without overwriting the manual profile; choosing **Manuel** and saving removes the active overlay and restores your manual assignments.
 
-### Full GPT and Gemini matrix
+### Full GPT, Gemini and Claude matrix
 
-`./benchmark/orchestra-matrix plan` reads the Codex and Antigravity catalogs and prints the maximum call count. It runs zero model calls. The matrix includes the efforts advertised per GPT model and counts a Gemini variant with a fixed effort once. It covers the five roles listed above.
+`./benchmark/orchestra-matrix plan` reads the Codex, Antigravity and Claude Code catalogs and prints the maximum call count. It runs zero model calls. The matrix includes the efforts advertised per GPT and Claude model and counts a Gemini variant with a fixed effort once. It covers the five roles listed above.
 
 ```sh
 ./benchmark/orchestra-matrix plan
-# Example budget for a catalog with 70 model and effort combinations.
-./benchmark/orchestra-matrix run --max-calls 1230 --json
+# Example budget for a catalog with 90 model and effort combinations.
+./benchmark/orchestra-matrix run --max-calls 1530 --json
 # Resume the same checkpoint or publish its completed results to /orchestra.
-./benchmark/orchestra-matrix run --max-calls 1230 --publish
+./benchmark/orchestra-matrix run --max-calls 1530 --publish
+# Compare only the providers or models that you name.
+./benchmark/orchestra-matrix run --max-calls 405 --only claude:opus --only claude:sonnet --only claude:haiku
 ```
 
 Use the call limit printed by your own plan. A live run uses the CLI sessions and their provider quotas. The screen runs the three standard cases once per candidate. Up to three candidates per role advance to four runs of three separate finalist cases. Publishing requires at least 14 correct answers across the 15 trials for a candidate. The JSON report includes input, output and total tokens, median and p90 elapsed time, and provider errors. Missing measurements appear as `null`. Add `--rates rates.json` to report estimated USD costs where available.
 
-The default checkpoint is `$ORCHESTRA_HOME/benchmark-matrix-checkpoint.json` (default `~/.orchestra`). Rerun with the same catalogs, rates, timeout and checkpoint to resume. An interrupted call is counted in the budget and recorded as interrupted. When a provider reports a spent quota, the run stops without recording that call; run the same command again after the limit resets. The per-call timeout defaults to 180 seconds and can be set with `--timeout-seconds`. Use `--checkpoint PATH` with a new path to collect a fresh set of samples. Only `--publish` writes the qualified sets to `benchmark-results.json`. The panel can then preview and activate those sets.
+The default checkpoint is `$ORCHESTRA_HOME/benchmark-matrix-checkpoint.json` (default `~/.orchestra`). Rerun with the same catalogs, rates, timeout and checkpoint to resume. An interrupted call is counted in the budget and recorded as interrupted. When a provider reports a spent quota, the run stops without recording that call; run the same command again after the limit resets. The per-call timeout defaults to 180 seconds and can be set with `--timeout-seconds`. Use `--checkpoint PATH` with a new path to collect a fresh set of samples. A selection made with `--only` has a checkpoint of its own next to the default one. Leave out a model that your plan does not include, because its first call stops the run like a spent quota. Only `--publish` writes the qualified sets to `benchmark-results.json`. The panel can then preview and activate those sets.
+
+### Hard Tasks
+
+The questions of the matrix are short, and good models answer nearly all of them. `./benchmark/orchestra-hard` gives a model two harder tasks for each of the five roles:
+
+| Role | Tasks |
+| --- | --- |
+| `chief` | `plan`: shortest schedule for three agents and ten jobs; `log`: the state of eight work items from a log of commits, tests, reviews and reverts |
+| `reasoning` | `counting`: four exact counting problems; `houses`: a logic puzzle in which one of thirteen statements is false |
+| `execution` | `stock`: rework a small program to support expiry dates, reservations and returns; `merge`: a three-way merge of JSON documents |
+| `debugging` | `queue` and `calc`: find nine mistakes in each program, of which the report names only three |
+| `testing` | `limiter` and `share`: write tests that accept the right program and reject twenty wrong ones |
+
+```sh
+./benchmark/orchestra-hard list
+./benchmark/orchestra-hard run --max-calls 2 --candidate execution=claude:sonnet:medium
+# Only the finalists of a finished matrix run, each in its own role
+./benchmark/orchestra-hard run --max-calls 30 --finalists ~/.orchestra/benchmark-matrix-checkpoint.json
+./benchmark/orchestra-hard show
+```
+
+A model gets the files of a program in its message and returns the finished files. It has no tools and cannot change anything on your computer. The score is the share of the hidden checks that pass. They run the returned code in the macOS sandbox, without network, other programs, your home folder, or writing outside a temporary folder; other systems cannot run these tasks yet. The results and answers are saved in `~/.orchestra/benchmark-hard.json`, and answers that are there already are not asked again. `--repeats` asks every task several times, and `--parallel` makes up to four calls at the same time. These tasks use far more of your quota than the matrix, so start with one `--task`.
+
+### Benchmark Results and Suggested Roles
+
+The Claude aliases stood for Opus 5.6, Sonnet 5.6, and Haiku 5.5. Every candidate answered the same 30 questions, six for each of the five roles. GPT models are not measured completely yet, and Claude Fable is missing because it needed paid usage credits on the plan in use.
+
+| Role | Suggestion | Cheaper | On Gemini |
+| --- | --- | --- | --- |
+| `chief` | `opus` `xhigh` | `sonnet` `medium` | `gemini-4-hydrogen-low` |
+| `reasoning` | `opus` `high` | `sonnet` `medium` | `gemini-helium-low` |
+| `execution` | `sonnet` `medium` | – | `gemini-helium-low` |
+| `debugging` | `opus` `medium` | `sonnet` `medium` | `gemini-4-hydrogen-low` |
+| `testing` | `sonnet` `medium` | – | `gemini-helium-low` |
+
+- The benchmark has no questions for `research`, `image_generation`, and `computer_use`.
+- `opus` `medium` has the best score. `sonnet` `medium` is about as fast, and its list price per call is roughly 40% lower, so it is the suggestion for the roles that get the most work.
+- `gemini-4-carbon-low` has the best Gemini score because it reports very few output tokens. The two models in the last column are faster.
+- **The questions are short and most models answer all of them.** The tables compare speed and token use. They do not show which model is better at long coding work, where a higher effort can pay off.
+
+The score gives time and output tokens the same weight, and 100 is the best possible value within one table. Candidates with a wrong or missing answer, also in the repeated finalist rounds, get none. Do not compare the two tables with each other: the times include the start of each CLI and the connection.
+
+<details>
+<summary>All Claude results</summary>
+
+| Model | Effort | Correct | Median time | Output tokens | Score |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `opus` | `medium` | 30/30 | 2.0 s | 26 | 100 |
+| `opus` | `high` | 30/30 | 2.0 s | 32 | 90 |
+| `opus` | `xhigh` | 30/30 | 2.1 s | 39 | 82 |
+| `sonnet` | `medium` | 30/30 | 2.1 s | 45 | 75 |
+| `sonnet` | `xhigh` | 30/30 | 2.4 s | 110 | 53 |
+| `opus` | `max` | 30/30 | 2.7 s | 88 | 51 |
+| `sonnet` | `max` | 30/30 | 3.1 s | 215 | 38 |
+| `opus` | `low` | 29/30 | 2.0 s | 26 | – |
+| `sonnet` | `low` | 29/30 | 2.1 s | 35 | – |
+| `sonnet` | `high` | 29/30 | 2.3 s | 71 | – |
+| `haiku` | `xhigh` | 29/30 | 2.8 s | 240 | – |
+| `haiku` | `max` | 29/30 | 3.9 s | 578 | – |
+| `haiku` | `low` | 28/30 | 2.1 s | 107 | – |
+| `haiku` | `medium` | 27/30 | 2.2 s | 133 | – |
+| `haiku` | `high` | 27/30 | 2.4 s | 167 | – |
+
+</details>
+
+<details>
+<summary>All Gemini results</summary>
+
+| Model | Correct | Median time | Output tokens | Score |
+| --- | ---: | ---: | ---: | ---: |
+| `gemini-4-carbon-low` | 30/30 | 5.6 s | 22 | 86 |
+| `gemini-helium-low` | 30/30 | 4.1 s | 164 | 57 |
+| `gemini-4-hydrogen-low` | 30/30 | 4.1 s | 188 | 56 |
+| `gemini-helium-medium` | 30/30 | 4.6 s | 235 | 49 |
+| `gemini-4-hydrogen-medium` | 30/30 | 4.9 s | 358 | 44 |
+| `gemini-helium-high` | 30/30 | 5.4 s | 496 | 40 |
+| `gemini-4-neon-low` | 30/30 | 6.3 s | 234 | 37 |
+| `gemini-4-hydrogen-high` | 30/30 | 6.2 s | 780 | 34 |
+| `gemini-4-neon-medium` | 30/30 | 6.9 s | 343 | 33 |
+| `gemini-helium-xhigh` | 30/30 | 7.0 s | 945 | 30 |
+| `gemini-4-neon-high` | 30/30 | 8.0 s | 604 | 27 |
+| `gemini-4-carbon-medium` | 30/30 | 8.9 s | 558 | 25 |
+| `gemini-4-neon-xhigh` | 30/30 | 11.4 s | 1238 | 19 |
+| `gemini-pro-orchestrator` | 30/30 | 11.7 s | 1260 | 18 |
+| `gemini-pro-orchestrator-neon` | 30/30 | 13.2 s | 1373 | 16 |
+| `gemini-4-carbon-high` | 29/30 | 22.2 s | 2019 | – |
+| `gemini-4-hydrogen-xhigh` | 28/30 | 14.1 s | 3924 | – |
+
+The times come from the 15 screening questions, because the network was slow during a part of the final questions. `gemini-4-carbon-high` gave no wrong answer, but one call passed the limit of 180 seconds.
+
+</details>
 
 ## Bidirectional Orchestra from Antigravity (`agy`)
 
@@ -194,7 +317,7 @@ ln -s "$(pwd -P)/.agents/skills/orchestra" "$HOME/.claude/skills/orchestra"
 - Orchestra stays off until you assign roles. Type `/orchestra` in a chat to see the table of the eight roles, and assign, pause, or clear them in your own words. Its profile (`~/.orchestra/claude-orchestra.json`) is independent of Codex and Antigravity.
 - The same works from the terminal: `./orchestra roles --host claude set chief claude opus --effort high`.
 - The hook adds the Chief's instructions to a chat once, and again after the roles change or a long chat was summed up. You do not see them. A chat that runs the Chief's model, or any chat while no Chief is assigned, is the Chief. Every other chat passes your messages on. To lead a chat with another model, select it with `/model` before you activate the roles.
-- Claude Code asks for your approval the first time it runs `orchestra agent` or `orchestra chief`. You can allow the command permanently in that dialog.
+- Claude Code asks for your approval the first time it runs `orchestra agent` or `orchestra chief`. You can allow the command permanently in that dialog. In auto mode it can refuse an agent with `--write` instead; see [When an Agent Is Blocked](#when-an-agent-is-blocked).
 - The hook leaves `claude -p`, the Agent SDK, and subagents alone. It adds three entries to `~/.claude/settings.json` and keeps your other settings; `./orchestra hook remove --host claude` takes them out again. After you move the checkout, install it again.
 - Roles on Claude use your own Claude plan or API key. If you offer Orchestra to other people as a product, Anthropic asks for API keys instead of plan sign-ins; see its [legal and compliance page](https://code.claude.com/docs/en/legal-and-compliance).
 

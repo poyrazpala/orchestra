@@ -438,6 +438,51 @@ def _parse_antigravity_response(outcome: _ProcessOutcome) -> RawTrialResponse:
     )
 
 
+def _parse_claude_response(outcome: _ProcessOutcome) -> RawTrialResponse:
+    if outcome.start_error:
+        return _error_response("claude failed to start", outcome.latency_ms)
+    if outcome.timed_out:
+        return _error_response("claude timed out", outcome.latency_ms)
+    if outcome.returncode != 0:
+        return _error_response(f"claude exited with code {outcome.returncode}", outcome.latency_ms)
+
+    try:
+        payload = json.loads(outcome.stdout)
+    except ValueError:
+        payload = None
+    if not isinstance(payload, dict):
+        return _error_response("claude returned invalid JSON", outcome.latency_ms)
+    if payload.get("is_error"):
+        return _error_response("claude reported an error", outcome.latency_ms)
+    text = payload.get("result")
+    if not isinstance(text, str) or not text.strip():
+        return _error_response("claude produced empty output", outcome.latency_ms)
+
+    # Claude counts the cached part of the input separately. The other tools include it.
+    usage = payload.get("usage")
+    usage = usage if isinstance(usage, dict) else {}
+    parts = [
+        _opt_non_neg_int(usage.get(name))
+        for name in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+    ]
+    input_tokens = sum(parts) if None not in parts else None
+    output_tokens = _opt_non_neg_int(usage.get("output_tokens"))
+    known = bool(input_tokens) and output_tokens is not None
+
+    return RawTrialResponse(
+        text=text.strip(),
+        input_tokens=input_tokens if known else None,
+        output_tokens=output_tokens if known else None,
+        total_tokens=input_tokens + output_tokens if known else None,
+        # The cost that Claude Code names is the list price, which a plan does not charge.
+        cost_usd=None,
+        latency_ms=outcome.latency_ms,
+        tokens_verified=known,
+        cost_verified=False,
+        error=None,
+    )
+
+
 def _extract_opencode_verified_cost_usd(part: Mapping[str, Any]) -> float | None:
     if "cost_usd" in part:
         return _opt_positive_float(part.get("cost_usd"))
@@ -705,6 +750,37 @@ class ProviderBenchmarkAdapter:
                     clock=self._clock,
                 )
                 return _check_limit("antigravity", outcome, _parse_antigravity_response(outcome))
+
+            if spec.provider == "claude":
+                args = [
+                    executable,
+                    "-p",
+                    "--restricted",
+                    "--strict-mcp-config",
+                    "--no-session-persistence",
+                    "--disable-slash-commands",
+                    "--tools", "",
+                    "--permission-mode", "dontAsk",
+                    "--permission-prompts", "none",
+                    "--model", spec.model,
+                    "--output-format", "json",
+                ]
+                if spec.effort is not None:
+                    args.extend(["--effort", spec.effort])
+                env = {**os.environ, "ORCHESTRA_TASK": "1"}
+                # This variable would win over --effort.
+                env.pop("CLAUDE_CODE_EFFORT_LEVEL", None)
+                outcome = _run_subprocess(
+                    args,
+                    cwd=temp_dir,
+                    prompt=prompt,
+                    env=env,
+                    timeout_seconds=timeout,
+                    grace_seconds=self._terminate_grace_seconds,
+                    popen_factory=self._popen_factory,
+                    clock=self._clock,
+                )
+                return _check_limit("claude", outcome, _parse_claude_response(outcome))
 
             env = os.environ.copy()
             env["OPENCODE_CONFIG_CONTENT"] = json.dumps(

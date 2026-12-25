@@ -16,7 +16,7 @@ from core import panel
 ROOT = Path(__file__).resolve().parents[1]
 SKILLS = sorted((ROOT / ".agents" / "skills").glob("*/SKILL.md"))
 DOCUMENTS = [ROOT / "README.md", ROOT / "AGENTS.md", *SKILLS]
-PROGRAMS = ("orchestra", "benchmark/orchestra-benchmark", "benchmark/orchestra-matrix")
+PROGRAMS = ("orchestra", "benchmark/orchestra-benchmark", "benchmark/orchestra-hard", "benchmark/orchestra-matrix")
 
 
 class PackageLayout(unittest.TestCase):
