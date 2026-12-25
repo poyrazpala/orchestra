@@ -354,6 +354,7 @@ print('text "thread_id": "other"', flush=True)
         self.assertIn("--no-session-persistence", args)  # Without a session nobody continues it.
         self.assertNotIn("timeout", options)
 
+    @unittest.skipIf(tests.WINDOWS, "Claude Code has no sandbox there")
     def test_claude_writes_only_inside_its_sandbox(self):
         self.claude(self.claude_stream(), session=providers.Session("id-1"), write=True)
         args, options = self.calls[0]
@@ -391,7 +392,7 @@ print('text "thread_id": "other"', flush=True)
         git("worktree", "add", "-q", str(linked))
         root = os.path.realpath(self.workspace)
         self.assertEqual([os.path.realpath(path) for path in providers._git_folders(linked)],
-                         [f"{root}/.git", f"{root}/.git/worktrees/linked"])
+                         [str(Path(root, ".git")), str(Path(root, ".git", "worktrees", "linked"))])
 
 
 class TokenCounts(ProviderCase):

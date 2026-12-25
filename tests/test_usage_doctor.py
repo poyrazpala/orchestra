@@ -1,7 +1,7 @@
 """The use of tokens, the quotas and the check of the installation. None of them may call a model."""
 import tests  # Must stay first: isolates settings, tools and the network.
 
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -11,7 +11,6 @@ import tempfile
 import time
 import unittest
 from unittest.mock import patch
-from zoneinfo import ZoneInfo
 
 from core import doctor, usage
 
@@ -117,14 +116,15 @@ class Quotas(HomeCase):
                 usage.claude_quota()
 
     def test_claude_reset_without_a_year_is_the_next_one(self):
-        zone = ZoneInfo("Europe/Istanbul")
-        with patch.object(usage, "datetime", wraps=datetime) as clock:
-            clock.now.return_value = datetime(2026, 12, 30, 12, tzinfo=zone)
-            for text, when in (("Dec 31 at 7pm", datetime(2026, 12, 31, 19, tzinfo=zone)),
-                               ("Jan 2 at 4:50am", datetime(2027, 1, 2, 4, 50, tzinfo=zone))):
-                self.assertEqual(usage._claude_reset(text, "Europe/Istanbul"), when.timestamp())
-            for text, name in (("soon", "Europe/Istanbul"), ("Dec 31 at 7pm", "Nowhere/Town")):
-                self.assertIsNone(usage._claude_reset(text, name))
+        # A zone that is not known here counts as the one of this computer.
+        for name, zone in (("Europe/Istanbul", timezone(timedelta(hours=3))), ("Nowhere/Town", None)):
+            with self.subTest(zone=name), patch.object(usage, "datetime", wraps=datetime) as clock:
+                clock.now.return_value = datetime(2026, 12, 30, 12, tzinfo=zone)
+                for text, when in (("Dec 31 at 7pm", datetime(2026, 12, 31, 19, tzinfo=zone)),
+                                   ("Jan 2 at 4:50am", datetime(2027, 1, 2, 4, 50, tzinfo=zone))):
+                    self.assertEqual(usage._claude_reset(text, name), when.timestamp())
+                self.assertIsNone(usage._claude_reset("soon", name))
+        self.assertIsNone(clock.now.call_args.args[0])
 
     def test_report_names_a_quota_that_cannot_be_read(self):
         def broken():

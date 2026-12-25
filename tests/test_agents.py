@@ -216,6 +216,7 @@ class Evidence(ChatCase):
         with self.assertRaisesRegex(RuntimeError, r"testing: timeout\n\n\[orchestra\] .*clean.py"):
             self.work(action)
 
+    @unittest.skipIf(tests.WINDOWS, "No name can hold a line break there")
     def test_long_list_is_cut_and_a_name_cannot_forge_a_line(self):
         def action():
             for number in range(agents.NAMED_FILES + 5):

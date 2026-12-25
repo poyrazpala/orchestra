@@ -101,8 +101,12 @@ def antigravity_quota():
 
 def _claude_reset(text, zone):
     """When a limit starts anew, from a text such as `Dec 31 at 7pm`. None if it has another form."""
-    with suppress(ValueError, LookupError, OSError):
-        now = datetime.now(ZoneInfo(zone))
+    try:
+        zone = ZoneInfo(zone)
+    except (ValueError, LookupError, OSError):
+        zone = None  # Windows has no list of zones. Claude names the one of this computer.
+    with suppress(ValueError):
+        now = datetime.now(zone)
         day, _, clock = text.partition(" at ")
         when = datetime.strptime(f"{now.year} {day} {clock}", f"%Y %b %d %I{':%M' if ':' in clock else ''}%p").replace(tzinfo=now.tzinfo)
         # The text has no year. A day in early January that is named in December belongs to the next one.

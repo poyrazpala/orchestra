@@ -474,7 +474,7 @@ def _project_files(workspace: Path) -> str:
         def visible():
             for folder, folders, files in os.walk(workspace):
                 folders[:] = sorted(name for name in folders if not name.startswith("."))
-                yield from (os.path.relpath(os.path.join(folder, name), workspace) for name in sorted(files))
+                yield from (Path(folder, name).relative_to(workspace).as_posix() for name in sorted(files))
         names = list(islice(visible(), LISTED_FILES + 1))
     more = ["… (liste kısaltıldı)"] if len(names) > LISTED_FILES else []
     return "\n".join([*names[:LISTED_FILES], *more])
