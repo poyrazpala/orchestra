@@ -102,8 +102,8 @@ class BenchmarkCLIIntegrationTests(unittest.TestCase):
             ],
         }
 
-    def _seed_store(self, orkestra_home: Path, *, fingerprint: str | None = None) -> tuple[Path, str]:
-        store = orkestra_home / bench.DEFAULT_STORE_FILENAME
+    def _seed_store(self, orchestra_home: Path, *, fingerprint: str | None = None) -> tuple[Path, str]:
+        store = orchestra_home / bench.DEFAULT_STORE_FILENAME
         fp = fingerprint or bench.compute_catalog_fingerprint(
             {"codex": [{"efforts": ["low"], "model": "gpt-test-b"}]}
         )
@@ -301,7 +301,7 @@ class BenchmarkCLIIntegrationTests(unittest.TestCase):
 
             # Offline show / show --json via actual executable
             env = os.environ.copy()
-            env["ORKESTRA_HOME"] = str(home)
+            env["ORCHESTRA_HOME"] = str(home)
             proc_json = subprocess.run(
                 [str(CLI_BIN), "show", "--json"],
                 env=env,
@@ -454,7 +454,7 @@ class BenchmarkCLIIntegrationTests(unittest.TestCase):
             cand_file = home / "candidates.json"
             cand_file.write_text(json.dumps(candidates), encoding="utf-8")
             with (
-                patch.dict(os.environ, {"ORKESTRA_HOME": str(home)}),
+                patch.dict(os.environ, {"ORCHESTRA_HOME": str(home)}),
                 patch.object(cli, "run_benchmark", side_effect=KeyboardInterrupt()),
                 patch("sys.stderr", new_callable=io.StringIO),
             ):
@@ -554,7 +554,7 @@ class BenchmarkCLIIntegrationTests(unittest.TestCase):
             self.assertNotEqual(diff.saved_fingerprint, diff.current_fingerprint)
 
             with (
-                patch.dict(os.environ, {"ORKESTRA_HOME": str(home)}),
+                patch.dict(os.environ, {"ORCHESTRA_HOME": str(home)}),
                 patch.object(cli.providers, "model_options", changed_loader),
                 patch("sys.stdout", new_callable=io.StringIO) as buf,
             ):
@@ -625,7 +625,7 @@ class BenchmarkCLIIntegrationTests(unittest.TestCase):
                 )
             )
             with (
-                patch.dict(os.environ, {"ORKESTRA_HOME": str(home)}),
+                patch.dict(os.environ, {"ORCHESTRA_HOME": str(home)}),
                 patch.object(cli.providers, "model_options", catalog_loader),
                 patch.object(cli, "ProviderBenchmarkAdapter", return_value=adapter),
                 patch("sys.stdout", new_callable=io.StringIO) as out,
@@ -636,7 +636,7 @@ class BenchmarkCLIIntegrationTests(unittest.TestCase):
 
             # show works strictly offline even if providers.model_options blows up
             with (
-                patch.dict(os.environ, {"ORKESTRA_HOME": str(home)}),
+                patch.dict(os.environ, {"ORCHESTRA_HOME": str(home)}),
                 patch.object(cli.providers, "model_options", side_effect=AssertionError("offline!")),
                 patch("sys.stdout", new_callable=io.StringIO) as show_out,
             ):

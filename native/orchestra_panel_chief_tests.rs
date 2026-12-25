@@ -79,9 +79,9 @@ fn save_in_panel(chat: &mut ChatWidget, events: &mut Events) {
     chat.handle_orchestra_panel_event(save);
 }
 
-/// Where `orkestra` keeps what belongs to the chat.
+/// Where `orchestra` keeps what belongs to the chat.
 fn chat_folder(chat: &ChatWidget) -> std::path::PathBuf {
-    let chats = chat.config.codex_home.join("orkestra/chats/codex");
+    let chats = chat.config.codex_home.join("orchestra/chats/codex");
     chats.join(chat.thread_id.unwrap().to_string()).to_path_buf()
 }
 
@@ -106,8 +106,8 @@ async fn a_codex_chief_leads_the_chat_with_its_own_model() {
         "- debugging: antigravity gemini-4-neon-high\n",
         include_str!("../orchestra_chief_rules.md").trim(),
         "spawn_agent",
-        "orkestra agent ROL 'mesaj' --host codex",
-        r#"prefix_rule ["orkestra","agent"]"#,
+        "orchestra agent ROL 'mesaj' --host codex",
+        r#"prefix_rule ["orchestra","agent"]"#,
         r#"// @exec: {"yield_time_ms": 3600000}"#,
     ] {
         assert!(first.hidden.contains(part), "{part}: {}", first.hidden);
@@ -166,12 +166,12 @@ async fn the_chat_is_told_again_only_when_it_no_longer_knows() {
     assert!(told(&mut chat).contains("Chief'i sensin"));
     finish_turn(&mut chat, "turn-4");
     chat.reset_after_prompt_revert(/*rollout_path*/ None, &[]);
-    assert!(told(&mut chat).starts_with("Orkestra açık"));
+    assert!(told(&mut chat).starts_with("Orchestra açık"));
     finish_turn(&mut chat, "turn-5");
 
     save_roles(&chat, &[CODEX_CHIEF]);
     let changed = told(&mut chat);
-    assert!(changed.starts_with("Bu sohbetteki önceki Orkestra talimatlarının yerine"));
+    assert!(changed.starts_with("Bu sohbetteki önceki Orchestra talimatlarının yerine"));
     assert!(changed.contains("rol atanmadı"), "{changed}");
 }
 
@@ -186,8 +186,8 @@ async fn a_chief_on_another_tool_gets_every_message() {
     for part in [
         "antigravity gemini-4-neon-xhigh",
         "Sen yalnızca aracısın",
-        "\norkestra chief --host codex\n",
-        r#"prefix_rule ["orkestra","chief"]"#,
+        "\norchestra chief --host codex\n",
+        r#"prefix_rule ["orchestra","chief"]"#,
         r#"// @exec: {"yield_time_ms": 3600000}"#,
     ] {
         assert!(first.hidden.contains(part), "{part}: {}", first.hidden);
@@ -197,7 +197,7 @@ async fn a_chief_on_another_tool_gets_every_message() {
     assert_eq!(send(&mut chat, &mut operations, "Bir de şunu ekle").hidden, "");
     handle_turn_completed(&mut chat, "turn-1", /*duration_ms*/ None);
     let next = send(&mut chat, &mut operations, "Bitti mi").hidden;
-    assert!(next.trim_end().ends_with("göster: orkestra chief --host codex"), "{next}");
+    assert!(next.trim_end().ends_with("göster: orchestra chief --host codex"), "{next}");
     assert!(!next.contains("aracısın"), "{next}");
 
     let kept = std::fs::read_to_string(folder.join("messages.jsonl")).unwrap();
@@ -287,7 +287,7 @@ async fn choosing_a_single_model_ends_the_roles_once() {
     choose_model(&mut chat, "gpt-6-luna");
     let paused = send(&mut chat, &mut operations, "Tek modelle devam et");
     assert_eq!(paused.model, "gpt-6-luna");
-    assert!(paused.hidden.contains("Orkestra duraklatıldı"), "{}", paused.hidden);
+    assert!(paused.hidden.contains("Orchestra duraklatıldı"), "{}", paused.hidden);
     assert!(paused.hidden.contains("artık geçerli değil"), "{}", paused.hidden);
     assert!(!paused.hidden.contains("gemini"), "{}", paused.hidden);
     finish_turn(&mut chat, "turn-2");
@@ -326,7 +326,7 @@ async fn clearing_roles_cancels_them_only_in_chats_that_know_them() {
     finish_turn(&mut chat, "turn-1");
     save_roles(&chat, &[]);
     let cleared = send(&mut chat, &mut operations, "Rolsüz devam et").hidden;
-    assert!(cleared.contains("Orkestra kapatıldı"), "{cleared}");
+    assert!(cleared.contains("Orchestra kapatıldı"), "{cleared}");
     finish_turn(&mut chat, "turn-2");
     assert_eq!(send(&mut chat, &mut operations, "Devam et").hidden, "");
 

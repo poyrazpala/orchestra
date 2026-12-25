@@ -12,33 +12,35 @@ Clone the repository and run the commands below from the repository root (Python
 - **OpenCode** tasks use the `opencode` CLI (dedicated to the `execution` role, using the models available in your local `opencode models` catalog).
 
 ```sh
-./orkestra plan plan.json 'Inspect the project and suggest priority improvements'
-./orkestra models codex
-./orkestra models antigravity
-./orkestra models opencode
-./orkestra models claude
-./orkestra configure plan.json
-./orkestra run plan.json --dry-run
-./orkestra run plan.json -j 2
+./orchestra plan plan.json 'Inspect the project and suggest priority improvements'
+./orchestra models codex
+./orchestra models antigravity
+./orchestra models opencode
+./orchestra models claude
+./orchestra configure plan.json
+./orchestra run plan.json --dry-run
+./orchestra run plan.json -j 2
 ```
 
-- `plan` inspects the workspace read-only while breaking your goal into subtasks. It targets the current directory by default. Pass `--workspace DIR` to target another project. With `--role-models`, planner model precedence is `--model MODEL`, saved Codex `chief`, saved Codex `reasoning`, then `gpt-6.2-astra`. A saved Chief assignment is recorded in the plan's top-level `chief` field. Use `./orkestra new sample.json` to generate a starter plan.
+- `plan` inspects the workspace read-only while breaking your goal into subtasks. It targets the current directory by default. Pass `--workspace DIR` to target another project. With `--role-models`, planner model precedence is `--model MODEL`, saved Codex `chief`, saved Codex `reasoning`, then `gpt-6.2-astra`. A saved Chief assignment is recorded in the plan's top-level `chief` field. Use `./orchestra new sample.json` to generate a starter plan.
 - `configure` interactively edits each task's provider and model (press Enter to keep the current value).
 - `run --dry-run` previews task routing, read/write mode, dependencies, and Antigravity file inputs without invoking any model.
-- `run` saves task outputs and a `summary.json` under `.orkestra/runs/` next to the plan file. Pressing Ctrl-C or closing the terminal stops every running agent and marks the unfinished tasks as `interrupted`. If the plan specifies a Chief, each task result waits for Chief approval before dependent tasks can start or the result can be delivered. A rejection marks the task as failed and blocks its dependents. Retrying requires a new run.
+- `run` saves task outputs and a `summary.json` under `.orchestra/runs/` next to the plan file. Pressing Ctrl-C or closing the terminal stops every running agent and marks the unfinished tasks as `interrupted`. If the plan specifies a Chief, each task result waits for Chief approval before dependent tasks can start or the result can be delivered. A rejection marks the task as failed and blocks its dependents. Retrying requires a new run.
 
 ## Native `/orchestra` Command in Codex
 
-Build the patched local Codex CLI to get a native `/orchestra` TUI panel. On macOS this requires Git, npm, `rustup`, Xcode Command Line Tools, and internet access. The updater checks the official Codex CLI `latest` release, builds it with the Orchestra patch, and installs the verified binary under `.orkestra/native/codex`. Next to it goes the official `codex-code-mode-host` of the same release, a download of about 20 MB without which newer models cannot run commands. Temporary upstream `source*` checkouts and Cargo `target/` build directories are removed automatically after the verified binary is installed (set `ORKESTRA_KEEP_BUILD_CACHE=1` to keep them during local development).
+Build the patched local Codex CLI to get a native `/orchestra` TUI panel. On macOS this requires Git, npm, `rustup`, Xcode Command Line Tools, and internet access. The updater checks the official Codex CLI `latest` release, builds it with the Orchestra patch, and installs the verified binary under `.orchestra/native/codex`. Next to it goes the official `codex-code-mode-host` of the same release, a download of about 20 MB without which newer models cannot run commands. Temporary upstream `source*` checkouts and Cargo `target/` build directories are removed automatically after the verified binary is installed (set `ORCHESTRA_KEEP_BUILD_CACHE=1` to keep them during local development).
 
 ```sh
-./codex-orchestra --update
-./codex-orchestra
+./orchestra update
+./orchestra
 ```
 
-Interactive launches check for updates in the background once every 24 hours or sooner if the official CLI on `PATH` was updated. Run `./codex-orchestra --update` to check immediately or retry a failed build. The next launch uses the updated binary after the build succeeds. Build errors are recorded in `.orkestra/native/update.log` for background checks. If a release changes the TUI source layout, follow `AGENTS.md` to update the patch while the existing binary stays available.
+`orchestra` is the only program. Without a command, or as `orchestra codex`, it opens this Codex in the current folder and passes every further argument on to it. `orchestra build` builds the panel again without looking for a new release, and `orchestra --help` lists the other commands.
 
-Type `/orchestra` and press Enter inside Codex to open the role-model panel. From top to bottom, the eight roles are **Chief** (saved under the `chief` JSON key), **Reasoning**, **Execution**, **Debugging**, **Testing**, **Research**, **Image Generation**, and **Computer Use**, followed by **Kaydet** and **Kayıtlı model setleri**. The provider picker shows static role-aware model suggestions, and **Kayıtlı model setleri** lets you preview and activate saved benchmark sets or switch back to **Manuel**. Navigate with arrow keys, press Enter to select, and Esc to close. Rust panel sources live in `native/`. `./codex-orchestra` opens the Orchestra directory by default. Pass `-C DIR` to open another project.
+Interactive launches check for updates in the background once every 24 hours or sooner if the official CLI on `PATH` was updated. Run `./orchestra update` to check immediately or retry a failed build. The next launch uses the updated binary after the build succeeds. Build errors are recorded in `.orchestra/native/update.log` for background checks. If a release changes the TUI source layout, follow `AGENTS.md` to update the patch while the existing binary stays available.
+
+Type `/orchestra` and press Enter inside Codex to open the role-model panel. From top to bottom, the eight roles are **Chief** (saved under the `chief` JSON key), **Reasoning**, **Execution**, **Debugging**, **Testing**, **Research**, **Image Generation**, and **Computer Use**, followed by **Kaydet** and **Kayıtlı model setleri**. The provider picker shows static role-aware model suggestions, and **Kayıtlı model setleri** lets you preview and activate saved benchmark sets or switch back to **Manuel**. Navigate with arrow keys, press Enter to select, and Esc to close. Rust panel sources live in `native/`. `/orchestra usage` and `/orchestra doctor` show the output of these commands in the chat instead of the panel; any other text after `/orchestra` is kept as your request.
 
 ### The Chief and Its Subagents
 
@@ -55,8 +57,8 @@ Every role keeps **one session per chat**. A follow-up or a correction continues
 Two commands carry the messages. The models run them inside a Codex, Antigravity, or Claude Code chat, which also identifies the sessions:
 
 ```sh
-./orkestra agent testing 'Run the unit tests and report the failures' --write
-./orkestra chief --write
+./orchestra agent testing 'Run the unit tests and report the failures' --write
+./orchestra chief --write
 ```
 
 - `agent` gives a role a message. The agent may change files and run commands only with `--write`. `--new` starts a fresh session for unrelated work.
@@ -64,7 +66,7 @@ Two commands carry the messages. The models run them inside a Codex, Antigravity
 - Codex asks for your approval the first time, because the providers can only be reached from outside its sandbox. You can allow each command permanently in that dialog.
 - Esc stops these commands and every agent they started. Their sessions stay open, so your next message continues the work. Native Codex subagents keep working after Esc, as they do without Orchestra. In Antigravity a command that runs longer than ten seconds becomes a background task, and in Claude Code these commands always run in the background. Stop them there with `/tasks`.
 - If you start one tool from inside a chat of another, both chats are visible to the command. `--host codex`, `--host antigravity`, or `--host claude` names the right one.
-- The sessions are recorded under `~/.orkestra/chats/` and forgotten after 30 days without use.
+- The sessions are recorded under `~/.orchestra/chats/` and forgotten after 30 days without use.
 
 Two safeguards do not depend on what an agent says or remembers:
 
@@ -74,15 +76,15 @@ Two safeguards do not depend on what an agent says or remembers:
 ### Check the Installation, Usage, and Quotas
 
 ```sh
-./orkestra doctor
-./orkestra usage --days 7
+./orchestra doctor
+./orchestra usage --days 7
 ```
 
 Neither command calls a model.
 
 - `doctor` checks the CLIs, the patched Codex and its `codex-code-mode-host`, the saved roles and whether their models are still offered, the Antigravity and Claude Code hooks, the skill links, and the remaining quotas. It names a fix for each problem and exits with 1 if Orchestra cannot work.
-- `usage` adds up messages, tokens, and time per role and model, and shows the remaining Codex, Antigravity, and Claude quotas. Add `--json` for the totals alone. It covers the messages sent with `agent` and `chief`. The open chat itself, native Codex subagents, and `orkestra run` are not included.
-- The counts come from `~/.orkestra/usage.jsonl`, which holds no message text. You can delete it at any time. The Codex quota is the one Codex noted after its last answer on this computer.
+- `usage` adds up messages, tokens, and time per role and model, and shows the remaining Codex, Antigravity, and Claude quotas. Add `--json` for the totals alone. It covers the messages sent with `agent` and `chief`. The open chat itself, native Codex subagents, and `orchestra run` are not included.
+- The counts come from `~/.orchestra/usage.jsonl`, which holds no message text. You can delete it at any time. The Codex quota is the one Codex noted after its last answer on this computer.
 
 ### Persistent Role Models & Provider Scope
 
@@ -99,7 +101,7 @@ Selecting **Kaydet** (Save) persists your role assignments to Codex user setting
 
 **Chief** (`chief`) and **Computer Use** are optional roles. The Chief runs on **Codex**, **Antigravity** (including Gemini models), or **Claude Code**, Computer Use on Codex or Antigravity.
 
-Antigravity supports all eight roles. Execution tasks can use it for workspace edits when the plan explicitly sets `"write": true`. Those tasks run in Antigravity `auto` mode with the terminal sandbox enabled: workspace edits are allowed and safe commands run in the sandbox; operations outside that policy can still require approval. Tasks without `write: true` remain read-only, use plan mode, and receive only the files listed in `files`, staged in a temporary directory. They cannot run commands or read your home folder. A write task cannot also use `files`. Image generation through `orkestra run` needs a task with `"write": true`, because plan mode only describes the image.
+Antigravity supports all eight roles. Execution tasks can use it for workspace edits when the plan explicitly sets `"write": true`. Those tasks run in Antigravity `auto` mode with the terminal sandbox enabled: workspace edits are allowed and safe commands run in the sandbox; operations outside that policy can still require approval. Tasks without `write: true` remain read-only, use plan mode, and receive only the files listed in `files`, staged in a temporary directory. They cannot run commands or read your home folder. A write task cannot also use `files`. Image generation through `orchestra run` needs a task with `"write": true`, because plan mode only describes the image.
 
 - User instructions and permissions take precedence over Chief decisions.
 - Computer Use requires access to an interactive UI tool. Work on the same screen runs sequentially, and the agent verifies the result in the interface.
@@ -109,20 +111,20 @@ Antigravity supports all eight roles. Execution tasks can use it for workspace e
 On Codex, Antigravity (`agy`), and Claude Code, switching to a single model with `/model` after enabling Orchestra automatically pauses Orchestra so subsequent turns run purely on that selected model. Your saved roles stay, and chats that already received them are told to stop applying them:
 
 - **In Codex:** `/model` pauses Orchestra. Open `/orchestra` and save again to resume. `/persistent` and `/goal` keep the current model and do not pause.
-- **In Antigravity (`agy`):** `agy` uses an independent profile (`~/.orkestra/agy-orchestra.json`) that is off by default. Install the hook once; it puts the Chief in charge of the chat, checks your model choice before every model call, and pauses the profile until you invoke `/orchestra` again. A single prompt on another model (`/model MODEL PROMPT`) counts as a choice too:
+- **In Antigravity (`agy`):** `agy` uses an independent profile (`~/.orchestra/agy-orchestra.json`) that is off by default. Install the hook once; it puts the Chief in charge of the chat, checks your model choice before every model call, and pauses the profile until you invoke `/orchestra` again. A single prompt on another model (`/model MODEL PROMPT`) counts as a choice too:
 
 ```sh
-./orkestra hook install --host antigravity   # adds one entry to ~/.gemini/config/hooks.json and keeps your other hooks
-./orkestra hook remove --host antigravity
+./orchestra hook install --host antigravity   # adds one entry to ~/.gemini/config/hooks.json and keeps your other hooks
+./orchestra hook remove --host antigravity
 ```
 
-The entry holds the full path of `hooks/agy_hook.py`. Run `./orkestra hook install --host antigravity` again after you move the checkout or update from a version that kept `agy_hook.py` in the root folder.
+The entry holds the full path of `hooks/agy_hook.py`. Run `./orchestra hook install --host antigravity` again after you move the checkout or update from a version that kept `agy_hook.py` in the root folder.
 
 - **In Claude Code:** the hook described [below](#orchestra-in-claude-code) pauses the Claude Code profile and tells you so. A change that Claude Code makes itself, such as a fallback to another model, does not pause anything.
 
 ### Role Benchmarks & Saved Model Sets
 
-Use `./benchmark/orchestra-benchmark` (or `python3 -m benchmark`) to compare up to 3 candidate models per role (`chief`, `reasoning`, `execution`, `debugging`, and `testing`) across 3 synthetic read-only fixtures (requiring at least 2/3 correct answers to qualify) and save derived **Kalite**, **Token**, **Ekonomik**, and **Optimize** sets to `$ORKESTRA_HOME/benchmark-results.json` (default `~/.orkestra/benchmark-results.json`):
+Use `./benchmark/orchestra-benchmark` (or `python3 -m benchmark`) to compare up to 3 candidate models per role (`chief`, `reasoning`, `execution`, `debugging`, and `testing`) across 3 synthetic read-only fixtures (requiring at least 2/3 correct answers to qualify) and save derived **Kalite**, **Token**, **Ekonomik**, and **Optimize** sets to `$ORCHESTRA_HOME/benchmark-results.json` (default `~/.orchestra/benchmark-results.json`):
 
 ```sh
 ./benchmark/orchestra-benchmark run [--rates rates.json] candidates.json
@@ -149,11 +151,11 @@ Use `./benchmark/orchestra-benchmark` (or `python3 -m benchmark`) to compare up 
 
 Use the call limit printed by your own plan. A live run uses the CLI sessions and their provider quotas. The screen runs the three standard cases once per candidate. Up to three candidates per role advance to four runs of three separate finalist cases. Publishing requires at least 14 correct answers across the 15 trials for a candidate. The JSON report includes input, output and total tokens, median and p90 elapsed time, and provider errors. Missing measurements appear as `null`. Add `--rates rates.json` to report estimated USD costs where available.
 
-The default checkpoint is `$ORKESTRA_HOME/benchmark-matrix-checkpoint.json` (default `~/.orkestra`). Rerun with the same catalogs, rates, timeout and checkpoint to resume. An interrupted call is counted in the budget and recorded as interrupted. When a provider reports a spent quota, the run stops without recording that call; run the same command again after the limit resets. The per-call timeout defaults to 180 seconds and can be set with `--timeout-seconds`. Use `--checkpoint PATH` with a new path to collect a fresh set of samples. Only `--publish` writes the qualified sets to `benchmark-results.json`. The panel can then preview and activate those sets.
+The default checkpoint is `$ORCHESTRA_HOME/benchmark-matrix-checkpoint.json` (default `~/.orchestra`). Rerun with the same catalogs, rates, timeout and checkpoint to resume. An interrupted call is counted in the budget and recorded as interrupted. When a provider reports a spent quota, the run stops without recording that call; run the same command again after the limit resets. The per-call timeout defaults to 180 seconds and can be set with `--timeout-seconds`. Use `--checkpoint PATH` with a new path to collect a fresh set of samples. Only `--publish` writes the qualified sets to `benchmark-results.json`. The panel can then preview and activate those sets.
 
 ## Bidirectional Orchestra from Antigravity (`agy`)
 
-Antigravity sessions keep an independent Orchestra profile separate from Codex. Typing `/orchestra` in Antigravity (`agy`) displays the live 8-role assignments Markdown table and status directly in chat so roles can be viewed and updated conversationally without Codex's TUI panel. After `./orkestra hook install --host antigravity`, a chat that runs the Chief's model is the Chief; select that model with `/model` before you activate the roles. A chat on any other model passes your messages on to the Chief's own session.
+Antigravity sessions keep an independent Orchestra profile separate from Codex. Typing `/orchestra` in Antigravity (`agy`) displays the live 8-role assignments Markdown table and status directly in chat so roles can be viewed and updated conversationally without Codex's TUI panel. After `./orchestra hook install --host antigravity`, a chat that runs the Chief's model is the Chief; select that model with `/model` before you activate the roles. A chat on any other model passes your messages on to the Chief's own session.
 
 To use `/orchestra` in Antigravity and the delegation skills in both tools, symlink the bundled skills into `~/.agents/skills`:
 
@@ -167,16 +169,16 @@ for skill in orchestra antigravity-delegation codex-delegation opencode-delegati
 done
 ```
 
-Manage Antigravity's independent role profile from the terminal with `orkestra roles`. Inside a Claude Code chat the same commands mean the Claude Code profile unless you add `--host antigravity`:
+Manage Antigravity's independent role profile from the terminal with `orchestra roles`. Inside a Claude Code chat the same commands mean the Claude Code profile unless you add `--host antigravity`:
 
 ```sh
-./orkestra roles show
-./orkestra roles set execution opencode opencode/big-pickle
-./orkestra roles set execution codex gpt-5.4 --effort high
-./orkestra roles set reasoning antigravity gemini-4-neon-high
-./orkestra roles pause --reason model
-./orkestra roles resume
-./orkestra roles clear
+./orchestra roles show
+./orchestra roles set execution opencode opencode/big-pickle
+./orchestra roles set execution codex gpt-5.4 --effort high
+./orchestra roles set reasoning antigravity gemini-4-neon-high
+./orchestra roles pause --reason model
+./orchestra roles resume
+./orchestra roles clear
 ```
 
 ## Orchestra in Claude Code
@@ -184,16 +186,16 @@ Manage Antigravity's independent role profile from the terminal with `orkestra r
 Claude Code needs no patched build. Register the hook and link the skill once:
 
 ```sh
-./orkestra hook install --host claude
+./orchestra hook install --host claude
 mkdir -p "$HOME/.claude/skills"
 ln -s "$(pwd -P)/.agents/skills/orchestra" "$HOME/.claude/skills/orchestra"
 ```
 
-- Orchestra stays off until you assign roles. Type `/orchestra` in a chat to see the table of the eight roles, and assign, pause, or clear them in your own words. Its profile (`~/.orkestra/claude-orchestra.json`) is independent of Codex and Antigravity.
-- The same works from the terminal: `./orkestra roles --host claude set chief claude opus --effort high`.
+- Orchestra stays off until you assign roles. Type `/orchestra` in a chat to see the table of the eight roles, and assign, pause, or clear them in your own words. Its profile (`~/.orchestra/claude-orchestra.json`) is independent of Codex and Antigravity.
+- The same works from the terminal: `./orchestra roles --host claude set chief claude opus --effort high`.
 - The hook adds the Chief's instructions to a chat once, and again after the roles change or a long chat was summed up. You do not see them. A chat that runs the Chief's model, or any chat while no Chief is assigned, is the Chief. Every other chat passes your messages on. To lead a chat with another model, select it with `/model` before you activate the roles.
-- Claude Code asks for your approval the first time it runs `orkestra agent` or `orkestra chief`. You can allow the command permanently in that dialog.
-- The hook leaves `claude -p`, the Agent SDK, and subagents alone. It adds three entries to `~/.claude/settings.json` and keeps your other settings; `./orkestra hook remove --host claude` takes them out again. After you move the checkout, install it again.
+- Claude Code asks for your approval the first time it runs `orchestra agent` or `orchestra chief`. You can allow the command permanently in that dialog.
+- The hook leaves `claude -p`, the Agent SDK, and subagents alone. It adds three entries to `~/.claude/settings.json` and keeps your other settings; `./orchestra hook remove --host claude` takes them out again. After you move the checkout, install it again.
 - Roles on Claude use your own Claude plan or API key. If you offer Orchestra to other people as a product, Anthropic asks for API keys instead of plan sign-ins; see its [legal and compliance page](https://code.claude.com/docs/en/legal-and-compliance).
 
 ## Using Orchestra in Codex
@@ -209,13 +211,13 @@ In Codex, select `orchestra` from `/skills` or write `$orchestra ...` to apply t
 
 ## Using `/orchestra` in Any Project
 
-After building `./codex-orchestra --update` and symlinking the skills above, install a global symlink so you can launch `codex-orchestra` from any project directory:
+After running `./orchestra update` and symlinking the skills above, install a global symlink so you can use `orchestra` from any project directory:
 
 ```zsh
 mkdir -p "$HOME/.local/bin"
-orchestra_command="$HOME/.local/bin/codex-orchestra"
+orchestra_command="$HOME/.local/bin/orchestra"
 if [[ ! -e "$orchestra_command" && ! -L "$orchestra_command" ]]; then
-  ln -s "$(pwd -P)/codex-orchestra" "$orchestra_command"
+  ln -s "$(pwd -P)/orchestra" "$orchestra_command"
 else
   printf '%s\n' "Target already exists: $orchestra_command"
 fi
@@ -225,11 +227,20 @@ Ensure `~/.local/bin` is on your `PATH` (add `export PATH="$HOME/.local/bin:$PAT
 
 ```zsh
 codex() {
-  "$HOME/.local/bin/codex-orchestra" "$@"
+  "$HOME/.local/bin/orchestra" codex "$@"
 }
 ```
 
-Reload with `source ~/.zshrc`, then run `codex` or `codex-orchestra` inside any repository and type `/orchestra`. Subprocesses spawned by Orchestra continue to use the `codex` executable resolved from `PATH`.
+Reload with `source ~/.zshrc`, then run `codex` or `orchestra` inside any repository and type `/orchestra`. Subprocesses spawned by Orchestra continue to use the `codex` executable resolved from `PATH`.
+
+### Upgrading From the Old Name
+
+The commands used to be `orkestra` and `codex-orchestra`, and the data was in `~/.orkestra`. To keep your roles and sessions:
+
+1. Before you update the checkout, run `./orkestra hook remove --host antigravity` and `./orkestra hook remove --host claude` for the hooks that you use.
+2. Update the checkout and run `mv ~/.orkestra ~/.orchestra` and, inside the checkout, `mv .orkestra .orchestra`.
+3. Run `./orchestra build`, since the old panel looks for the old command, and then `./orchestra hook install` for the same tools.
+4. Replace the `codex-orchestra` link and the `codex` function as shown above. Variables that began with `ORKESTRA_` now begin with `ORCHESTRA_`.
 
 ## Task Plan Reference
 
@@ -251,10 +262,10 @@ Independent read-only tasks run up to 2 at a time by default; override concurren
 ```sh
 python3 -m tests.run                     # all Python tests
 python3 -m tests.run security launcher   # only files whose name contains a word
-./codex-orchestra --test                 # Rust tests of the /orchestra panel
+./orchestra test                         # Rust tests of the /orchestra panel
 ```
 
-The Python tests need no packages and use fake providers. They run with a temporary home folder, and a guard fails every test that reaches your settings, a real CLI, another running program, or the internet. `python3 -m tests.run --coverage` also measures line coverage after `pip install -r requirements-dev.txt`. The Rust tests build the patched Codex sources in `.orkestra/native`, which takes a while and needs about 20 GB of free disk space until the next `--build` removes them.
+The Python tests need no packages and use fake providers. They run with a temporary home folder, and a guard fails every test that reaches your settings, a real CLI, another running program, or the internet. `python3 -m tests.run --coverage` also measures line coverage after `pip install -r requirements-dev.txt`. The Rust tests build the patched Codex sources in `.orchestra/native`, which takes a while and needs about 20 GB of free disk space until the next `orchestra build` removes them.
 
 ## License
 

@@ -12,12 +12,12 @@ from hooks import agy_hook, claude_hook
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PANEL = ROOT / ".orkestra/native/codex"
+PANEL = ROOT / ".orchestra/native/codex"
 SCRIPT_HOST = "codex-code-mode-host"
 OK, WARNING, PROBLEM = "✓", "!", "✗"
 LOW_QUOTA = 10
-RESUME = {"codex": "Codex'te /orchestra yaz ve Kaydet'i seç.", "antigravity": "orkestra roles resume --host antigravity",
-          "claude": "orkestra roles resume --host claude"}
+RESUME = {"codex": "Codex'te /orchestra yaz ve Kaydet'i seç.", "antigravity": "orchestra roles resume --host antigravity",
+          "claude": "orchestra roles resume --host claude"}
 
 
 def check_tool(provider, used):
@@ -46,14 +46,14 @@ def check_panel():
     log = PANEL.with_name("update.log")
     installed = _version(PANEL)
     if not installed:
-        return [(PROBLEM, "Panelli Codex kurulu değil veya başlamıyor.", "./codex-orchestra --build")]
+        return [(PROBLEM, "Panelli Codex kurulu değil veya başlamıyor.", "orchestra build")]
     rows = [(OK, f"Panelli Codex {installed[0]}", "")]
     if not os.access(PANEL.with_name(SCRIPT_HOST), os.X_OK):
-        rows.append((PROBLEM, f"{SCRIPT_HOST} eksik. Yeni modeller komut çalıştıramaz.", "./codex-orchestra --build"))
+        rows.append((PROBLEM, f"{SCRIPT_HOST} eksik. Yeni modeller komut çalıştıramaz.", "orchestra build"))
     official = shutil.which("codex")
     newer = official and _version(official)
     if newer and newer[1] > installed[1]:
-        rows.append((WARNING, f"Resmî Codex daha yeni: {newer[0]}", "./codex-orchestra --update"))
+        rows.append((WARNING, f"Resmî Codex daha yeni: {newer[0]}", "orchestra update"))
     if log.is_file() and log.stat().st_mtime > PANEL.stat().st_mtime:
         last = (log.read_text(encoding="utf-8", errors="replace").strip().splitlines() or [""])[-1]
         if last.startswith("Hata"):
@@ -73,7 +73,7 @@ def check_profile(tool, state):
     rows = [(OK, f"{tool} rolleri etkin ({len(state['roles'])} rol)", "")]
     hook = {"antigravity": agy_hook, "claude": claude_hook}.get(tool)
     if hook and not hook.is_installed():
-        rows.append((PROBLEM, f"{tool} kancası kurulu değil. Sohbet Chief'e bağlanmaz.", f"orkestra hook install --host {tool}"))
+        rows.append((PROBLEM, f"{tool} kancası kurulu değil. Sohbet Chief'e bağlanmaz.", f"orchestra hook install --host {tool}"))
     if tool == "claude" and (claude_hook.config_folder() / "skills/orchestra").resolve() != ROOT / ".agents/skills/orchestra":
         rows.append((WARNING, "claude /orchestra skill'i bağlı değil.",
                      f"Beklenen bağlantı: {claude_hook.config_folder() / 'skills/orchestra'} -> {ROOT / '.agents/skills/orchestra'}"))
@@ -114,7 +114,7 @@ def check_skills():
 
 
 def check_storage():
-    folder = agy_hook.orkestra_home()
+    folder = agy_hook.orchestra_home()
     while not folder.exists():
         folder = folder.parent
     return [] if os.access(folder, os.W_OK | os.X_OK) else [(PROBLEM, f"{folder} yazılamıyor. Oturumlar saklanamaz.", "")]

@@ -661,7 +661,7 @@ def default_benchmark_store_path(override: str | Path | None = None) -> Path:
     """Return the validated fixed benchmark store path without modifying directories."""
     if override is not None:
         return _guard_store_path(override)
-    home = Path(os.environ.get("ORKESTRA_HOME") or (Path.home() / ".orkestra")).expanduser()
+    home = Path(os.environ.get("ORCHESTRA_HOME") or (Path.home() / ".orchestra")).expanduser()
     return _guard_store_path(home / DEFAULT_STORE_FILENAME)
 
 

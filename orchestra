@@ -7,10 +7,11 @@ import os
 from pathlib import Path
 import re
 import signal
+import subprocess
 import sys
 from tempfile import NamedTemporaryFile, mkdtemp
 
-from core import agents, doctor, usage
+from core import agents, doctor, panel, usage
 from core.providers import Session, cancel, list_models, model_options, run_task
 from hooks import agy_hook, claude_hook
 
@@ -107,7 +108,7 @@ def load_profile(path):
     if not path.exists():
         return {"active": False, "paused_by": None, "roles": {}}
     data = json.loads(path.read_text(encoding="utf-8"))
-    require(isinstance(data, dict), "Orkestra profili bir JSON nesnesi olmalı.")
+    require(isinstance(data, dict), "Orchestra profili bir JSON nesnesi olmalı.")
     active = data.get("active", False)
     require(type(active) is bool, "active alanı true veya false olmalı.")
     paused_by = data.get("paused_by")
@@ -152,7 +153,7 @@ def format_profile(host, state):
     else:
         status = "Kapalı (kayıtlı rol yok)"
     lines = [
-        f"{HOST_NAMES[host]} Orkestra: {status}",
+        f"{HOST_NAMES[host]} Orchestra: {status}",
         "",
         "| # | Rol | Sağlayıcı | Model | Efor |",
         "| --- | --- | --- | --- | --- |",
@@ -214,8 +215,8 @@ def handle_roles_command(args):
     else:
         print(format_profile(host, state))
         if state["active"] and not HOSTS[host].is_installed():
-            print("Not  Kanca kurulu değil. Sohbet Chief'e bağlanmaz ve /model seçimi Orkestra'yı duraklatmaz. "
-                  f"Kurmak için: orkestra hook install --host {host}", file=sys.stderr)
+            print("Not  Kanca kurulu değil. Sohbet Chief'e bağlanmaz ve /model seçimi Orchestra'yı duraklatmaz. "
+                  f"Kurmak için: orchestra hook install --host {host}", file=sys.stderr)
     return 0
 
 
@@ -223,7 +224,7 @@ def handle_agent_command(args):
     host, chat = agents.open_chat(args.host)
     agents.stop_with_the_turn(chat)
     state = load_codex_profile() if host == "codex" else load_profile(HOSTS[host].profile_path())
-    require(state["active"], "Orkestra bu araçta kapalı veya duraklatılmış. İşi bu sohbetin modeliyle yap.")
+    require(state["active"], "Orchestra bu araçta kapalı veya duraklatılmış. İşi bu sohbetin modeliyle yap.")
     role = "chief" if args.command == "chief" else args.role
     require(role in state["roles"], f"{role} rolüne model atanmamış. Bu işi kendin yap.")
     workspace = args.workspace.expanduser().resolve()
@@ -498,7 +499,7 @@ def review_result(chief, workspace, goal, task, answer, inputs, session):
 
 
 def execute(tasks, workspace, plan_path, jobs, chief=None, goal=None):
-    runs = plan_path.parent / ".orkestra" / "runs"
+    runs = plan_path.parent / ".orchestra" / "runs"
     runs.mkdir(parents=True, exist_ok=True)
     run_dir = Path(mkdtemp(dir=runs))
     print(f"Sonuçlar  {run_dir}", flush=True)
@@ -594,8 +595,16 @@ def execute(tasks, workspace, plan_path, jobs, chief=None, goal=None):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Codex, Antigravity, OpenCode ve Claude Code görevlerini terminalden yönet.")
+    if sys.argv[1:2] in ([], ["codex"]):
+        return panel.launch(sys.argv[2:])  # Codex reads its own arguments, --help too.
+    parser = argparse.ArgumentParser(
+        description="Codex, Antigravity, OpenCode ve Claude Code'daki modellerini yönet. Komutsuz yazılırsa panelli Codex açılır.")
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("codex", help="Panelli Codex'i aç. Sonraki bütün seçenekler Codex'e geçer.")
+    commands.add_parser("build", help="Panelli Codex'i derle ve kur.")
+    update = commands.add_parser("update", help="Yeni bir Codex sürümü çıktıysa panelle birlikte derle ve kur.")
+    update.add_argument("--background", action="store_true", help="Son 24 saatte denetlendiyse hiçbir şey yapma.")
+    commands.add_parser("test", help="/orchestra panelinin Rust testlerini çalıştır.")
     for name, help_text in (
         ("new", "Örnek bir görev planı oluştur."),
         ("plan", "Hedefi Codex ile alt görevlere böl."),
@@ -620,7 +629,7 @@ def main():
 
     roles = commands.add_parser(
         "roles",
-        help="Antigravity ve Claude Code için bağımsız Orkestra rol atamalarını ve durumunu yönet.",
+        help="Antigravity ve Claude Code için bağımsız Orchestra rol atamalarını ve durumunu yönet.",
     )
     host_help = "Profilin ait olduğu araç. Varsayılan: Claude Code sohbetinde claude, başka yerde antigravity."
     roles.add_argument("--host", choices=tuple(HOSTS), default=None, help=host_help)
@@ -628,17 +637,17 @@ def main():
     roles.add_argument("--json", action="store_true", help="Çıktıyı JSON olarak göster.")
     roles_sub = roles.add_subparsers(dest="roles_action", required=True)
     roles_sub.add_parser("show", help="Mevcut rol atamalarını ve etkin/duraklatılmış durumunu göster.")
-    roles_set = roles_sub.add_parser("set", help="Bir role sağlayıcı ve model ata ve Orkestra'yı etkinleştir.")
+    roles_set = roles_sub.add_parser("set", help="Bir role sağlayıcı ve model ata ve Orchestra'yı etkinleştir.")
     roles_set.add_argument("role", type=role_name, choices=ROLES)
     roles_set.add_argument("provider", choices=PROVIDERS)
     roles_set.add_argument("model")
     roles_set.add_argument("--effort", default=None)
     roles_unset = roles_sub.add_parser("unset", help="Bir rolün atamasını kaldır.")
     roles_unset.add_argument("role", type=role_name, choices=ROLES)
-    roles_pause = roles_sub.add_parser("pause", help="Kayıtlı rolleri koruyarak Orkestra'yı duraklat.")
+    roles_pause = roles_sub.add_parser("pause", help="Kayıtlı rolleri koruyarak Orchestra'yı duraklat.")
     roles_pause.add_argument("--reason", default="model", help="Duraklatma nedeni (varsayılan: model).")
-    roles_sub.add_parser("resume", help="Duraklatılmış Orkestra rol atamalarını yeniden etkinleştir.")
-    roles_sub.add_parser("clear", help="Tüm kayıtlı rol atamalarını temizle ve Orkestra'yı kapat.")
+    roles_sub.add_parser("resume", help="Duraklatılmış Orchestra rol atamalarını yeniden etkinleştir.")
+    roles_sub.add_parser("clear", help="Tüm kayıtlı rol atamalarını temizle ve Orchestra'yı kapat.")
     agent = commands.add_parser("agent", help="Chief'in alt ajanına mesaj gönder. Her rolün sohbet başına tek oturumu vardır.")
     agent.add_argument("role", type=role_name, choices=ROLES[1:], metavar="ROL", help=", ".join(ROLES[1:]))
     agent.add_argument("message", metavar="MESAJ")
@@ -662,6 +671,12 @@ def main():
         sub.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Çıktıyı JSON olarak göster.")
     args = parser.parse_args()
 
+    if args.command == "build":
+        return panel.build()
+    if args.command == "update":
+        return panel.update(args.background)
+    if args.command == "test":
+        return panel.run_panel_tests()
     if args.command == "models":
         if args.json:
             print(json.dumps(model_options(args.provider), ensure_ascii=False))
@@ -735,7 +750,7 @@ def main():
     data = json.loads(path.read_text(encoding="utf-8"))
     workspace, tasks = validate(data, path)
     if args.command == "configure":
-        print("Kataloglar  orkestra models codex  |  orkestra models antigravity  |  orkestra models opencode  |  orkestra models claude")
+        print("Kataloglar  orchestra models codex  |  orchestra models antigravity  |  orchestra models opencode  |  orchestra models claude")
         configure(tasks)
         validate(data, path)
         save_plan(path, data, replace=True)
@@ -769,7 +784,7 @@ if __name__ == "__main__":
             signal.signal(number, signal.default_int_handler)
     try:
         sys.exit(main())
-    except (ValueError, OSError, RuntimeError, EOFError) as error:
+    except (ValueError, OSError, RuntimeError, EOFError, subprocess.SubprocessError) as error:
         print(f"Hata  {error}", file=sys.stderr)
         sys.exit(2)
     except KeyboardInterrupt:

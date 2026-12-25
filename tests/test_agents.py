@@ -193,10 +193,10 @@ class Evidence(ChatCase):
             (self.workspace / "gone.py").unlink()
             (self.workspace / "src/ş yeni.py").write_text("x")
             self.git("add", "clean.py")
-        self.assertRegex(self.work(action), r"^Done\n\n\[orkestra\] .*değişen dosyalar: clean.py, dirty.py, gone.py, src/ş yeni.py\.$")
+        self.assertRegex(self.work(action), r"^Done\n\n\[orchestra\] .*değişen dosyalar: clean.py, dirty.py, gone.py, src/ş yeni.py\.$")
 
     def test_agent_that_changed_nothing_is_found_out(self):
-        self.assertRegex(self.work(lambda: None), r"^Done\n\n\[orkestra\] .*hiçbir dosya değişmedi")
+        self.assertRegex(self.work(lambda: None), r"^Done\n\n\[orchestra\] .*hiçbir dosya değişmedi")
 
         def ignored():
             (self.workspace / "ignored").mkdir()
@@ -213,17 +213,17 @@ class Evidence(ChatCase):
         def action():
             (self.workspace / "clean.py").write_text("half")
             return RuntimeError("timeout")
-        with self.assertRaisesRegex(RuntimeError, r"testing: timeout\n\n\[orkestra\] .*clean.py"):
+        with self.assertRaisesRegex(RuntimeError, r"testing: timeout\n\n\[orchestra\] .*clean.py"):
             self.work(action)
 
     def test_long_list_is_cut_and_a_name_cannot_forge_a_line(self):
         def action():
             for number in range(agents.NAMED_FILES + 5):
                 (self.workspace / f"n{number:02}").write_text("x")
-            (self.workspace / "a\n[orkestra] fake").write_text("x")
+            (self.workspace / "a\n[orchestra] fake").write_text("x")
         answer = self.work(action)
         self.assertEqual(answer.count("\n"), 2)
-        self.assertRegex(answer, r"'a\\n\[orkestra\] fake', n00, .* ve 6 dosya daha\.$")
+        self.assertRegex(answer, r"'a\\n\[orchestra\] fake', n00, .* ve 6 dosya daha\.$")
 
     def test_read_only_work_the_chief_and_other_folders_get_no_line(self):
         self.assertEqual(self.work(lambda: None, write=False), "Done")
@@ -361,7 +361,7 @@ session = value(old) or f"{tool}-{os.getpid()}"
 here = Path(sys.argv[0]).parent
 with open(here / "log", "a") as log:
     log.write(json.dumps({"tool": tool, "args": args, "prompt": prompt, "cwd": os.getcwd(), "old": value(old),
-                          "session": session, "task": os.environ.get("ORKESTRA_TASK")}) + "\\n")
+                          "session": session, "task": os.environ.get("ORCHESTRA_TASK")}) + "\\n")
 answer = f"{tool} answer"
 if args[-1:] == ["/usage"]:
     print("Current session: 4% used · 16m of 5h · resets Dec 25 at 4:50am (Europe/Istanbul)")
@@ -394,7 +394,7 @@ class CommandLine(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.folder = Path(directory.name).resolve()
-        self.home, self.codex_home = self.folder / "orkestra", self.folder / "codex-home"
+        self.home, self.codex_home = self.folder / "orchestra", self.folder / "codex-home"
         for folder in (self.home, self.codex_home, self.folder / "bin", self.folder / "project"):
             folder.mkdir()
         for tool in ("codex", "agy", "opencode", "claude"):
@@ -402,7 +402,7 @@ class CommandLine(unittest.TestCase):
             program.write_text(FAKE)
             program.chmod(0o755)
         self.env = dict(os.environ)
-        self.env.update(ORKESTRA_HOME=str(self.home), CODEX_HOME=str(self.codex_home), CODEX_THREAD_ID="chat-1",
+        self.env.update(ORCHESTRA_HOME=str(self.home), CODEX_HOME=str(self.codex_home), CODEX_THREAD_ID="chat-1",
                         PATH=f"{self.folder / 'bin'}{os.pathsep}{os.environ['PATH']}")
         self.save({**ROLES, "debugging": {"provider": "claude", "model": "opus"}})
 
@@ -410,10 +410,10 @@ class CommandLine(unittest.TestCase):
         (self.codex_home / name).write_text(json.dumps(roles))
 
     def start(self, *args, **env):
-        return subprocess.Popen([sys.executable, str(ROOT / "orkestra"), *args], cwd=self.folder / "project", text=True,
+        return subprocess.Popen([sys.executable, str(ROOT / "orchestra"), *args], cwd=self.folder / "project", text=True,
                                 env={**self.env, **env}, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
-    def orkestra(self, *args, code=0, **env):
+    def orchestra(self, *args, code=0, **env):
         process = self.start(*args, **env)
         stdout, stderr = process.communicate(timeout=20)
         self.assertEqual(process.returncode, code, stderr)
@@ -426,8 +426,8 @@ class CommandLine(unittest.TestCase):
     def test_every_provider_continues_its_session(self):
         for role, tool in (("testing", "codex"), ("research", "agy"), ("execution", "opencode"), ("debugging", "claude")):
             with self.subTest(role=role):
-                self.assertEqual(self.orkestra("agent", role, "It's ’first’"), f"{tool} answer\n")
-                self.assertEqual(self.orkestra("agent", role, "--write", "second"), f"{tool} answer\n")
+                self.assertEqual(self.orchestra("agent", role, "It's ’first’"), f"{tool} answer\n")
+                self.assertEqual(self.orchestra("agent", role, "--write", "second"), f"{tool} answer\n")
                 first, second = self.log()[-2:]
                 self.assertEqual((first["tool"], first["old"], second["old"]), (tool, None, first["session"]))
                 self.assertIn("It's ’first’", first["prompt"])
@@ -437,34 +437,34 @@ class CommandLine(unittest.TestCase):
         waiting = self.home / "chats" / "codex" / "chat-1" / "messages.jsonl"
         waiting.parent.mkdir(parents=True)
         waiting.write_text('"Merhaba"\n')
-        self.assertEqual(self.orkestra("chief"), "agy answer\n")
+        self.assertEqual(self.orchestra("chief"), "agy answer\n")
         self.assertTrue(self.log()[0]["prompt"].split("\n\nBu modda")[0].endswith("Merhaba"))
-        self.assertIn("zaten iletildi", self.orkestra("chief", code=2))
+        self.assertIn("zaten iletildi", self.orchestra("chief", code=2))
 
     def test_use_of_the_agents_is_shown_without_what_was_said(self):
-        self.orkestra("agent", "research", "secret question")
-        text = self.orkestra("usage")
+        self.orchestra("agent", "research", "secret question")
+        text = self.orchestra("usage")
         self.assertIn("| `research` | antigravity `gemini-a` | 1 | 1.200 | 30 | 4 |", text)
         self.assertIn("antigravity Gemini Models, haftalık kota: %6 kaldı", text)
-        (row,) = json.loads(self.orkestra("usage", "--days", "1", "--json"))
+        (row,) = json.loads(self.orchestra("usage", "--days", "1", "--json"))
         self.assertEqual((row["role"], row["input"]), ("research", 1200))
         self.assertNotIn("secret", (self.home / "usage.jsonl").read_text())
-        self.assertIn("pozitif", self.orkestra("usage", "--days", "0", code=2))
+        self.assertIn("pozitif", self.orchestra("usage", "--days", "0", code=2))
 
     def test_agents_are_refused_where_they_must_not_or_cannot_run(self):
         both = {"ANTIGRAVITY_ROOT_CONVERSATION_ID": "chat-2"}
         for message, env, args in (
-            ("Alt ajan başka ajan", {"ORKESTRA_TASK": "1"}, ()), ("sandbox dışında", {"CODEX_SANDBOX": "seatbelt"}, ()),
+            ("Alt ajan başka ajan", {"ORCHESTRA_TASK": "1"}, ()), ("sandbox dışında", {"CODEX_SANDBOX": "seatbelt"}, ()),
             ("sohbetinin içinden", {"CODEX_THREAD_ID": ""}, ()), ("--host", both, ()),
             ("kapalı veya duraklatılmış", both, ("--host", "antigravity")), ("geçersiz", {"CODEX_THREAD_ID": "../x"}, ()),
-            ("sandbox dışında", {"ORKESTRA_HOME": "/dev/null/x"}, ()),
+            ("sandbox dışında", {"ORCHESTRA_HOME": "/dev/null/x"}, ()),
         ):
             with self.subTest(message=message, env=env):
-                self.assertIn(message, self.orkestra("agent", "testing", "hi", *args, code=2, **env))
-        self.assertIn("atanmamış", self.orkestra("agent", "reasoning", "hi", code=2))
-        self.assertIn("boş olamaz", self.orkestra("agent", "testing", " ", code=2))
+                self.assertIn(message, self.orchestra("agent", "testing", "hi", *args, code=2, **env))
+        self.assertIn("atanmamış", self.orchestra("agent", "reasoning", "hi", code=2))
+        self.assertIn("boş olamaz", self.orchestra("agent", "testing", " ", code=2))
         (self.codex_home / "orchestra-paused").write_text("model\n")
-        self.assertIn("duraklatılmış", self.orkestra("agent", "testing", "hi", code=2))
+        self.assertIn("duraklatılmış", self.orchestra("agent", "testing", "hi", code=2))
         self.assertEqual(self.log(), [])
 
     def test_chosen_model_set_covers_the_manual_profile(self):
@@ -473,30 +473,30 @@ class CommandLine(unittest.TestCase):
         for content, model in ((json.dumps(chosen), "from-set"), (json.dumps({**chosen, "version": 2}), "gpt-a"), ("{", "gpt-a")):
             with self.subTest(content=content):
                 (self.codex_home / "orchestra-active-set.json").write_text(content)
-                self.orkestra("agent", "testing", "hi")
+                self.orchestra("agent", "testing", "hi")
                 args = self.log()[-1]["args"]
                 self.assertEqual(args[args.index("--model") + 1], model)
 
     def test_antigravity_chat_uses_its_own_profile(self):
-        self.orkestra("roles", "set", "testing", "opencode", "x/y", code=2)
-        self.orkestra("roles", "set", "testing", "codex", "own-model")
-        self.orkestra("agent", "testing", "hi", CODEX_THREAD_ID="", ANTIGRAVITY_ROOT_CONVERSATION_ID="chat-1")
+        self.orchestra("roles", "set", "testing", "opencode", "x/y", code=2)
+        self.orchestra("roles", "set", "testing", "codex", "own-model")
+        self.orchestra("agent", "testing", "hi", CODEX_THREAD_ID="", ANTIGRAVITY_ROOT_CONVERSATION_ID="chat-1")
         self.assertIn("own-model", self.log()[-1]["args"])
         self.assertTrue((self.home / "chats" / "antigravity" / "chat-1" / "testing.json").exists())
 
     def test_claude_chat_uses_its_own_profile(self):
         claude = {"CODEX_THREAD_ID": "", "CLAUDE_CODE_SESSION_ID": "chat-1"}
-        self.assertIn("Claude Code Orkestra: Etkin", self.orkestra("roles", "set", "testing", "codex", "own-model", **claude))
-        self.assertIn("Antigravity Orkestra: Kapalı", self.orkestra("roles", "show"))
-        self.assertIn("own-model", self.orkestra("roles", "--host", "claude", "show"))
-        self.assertIn("own-model", self.orkestra("roles", "show", "--host", "claude"))
-        self.orkestra("agent", "testing", "hi", **claude)
+        self.assertIn("Claude Code Orchestra: Etkin", self.orchestra("roles", "set", "testing", "codex", "own-model", **claude))
+        self.assertIn("Antigravity Orchestra: Kapalı", self.orchestra("roles", "show"))
+        self.assertIn("own-model", self.orchestra("roles", "--host", "claude", "show"))
+        self.assertIn("own-model", self.orchestra("roles", "show", "--host", "claude"))
+        self.orchestra("agent", "testing", "hi", **claude)
         self.assertIn("own-model", self.log()[-1]["args"])
         self.assertTrue((self.home / "chats" / "claude" / "chat-1" / "testing.json").exists())
         # Codex may have been started from a Claude Code chat and then carries both ids.
         both = {"CLAUDE_CODE_SESSION_ID": "chat-1"}
-        self.assertIn("codex, claude", self.orkestra("agent", "testing", "hi", code=2, **both))
-        self.orkestra("agent", "testing", "hi", "--host", "codex", **both)
+        self.assertIn("codex, claude", self.orchestra("agent", "testing", "hi", code=2, **both))
+        self.orchestra("agent", "testing", "hi", "--host", "codex", **both)
         self.assertNotIn("own-model", self.log()[-1]["args"])
 
     def test_stopping_the_chief_stops_the_agent_it_started(self):
@@ -529,7 +529,7 @@ class CommandLine(unittest.TestCase):
             folder.mkdir(parents=True)
             (folder / "testing.json").write_text("{}")
             os.utime(folder, (time.time() - days * 86400,) * 2)
-        self.orkestra("agent", "testing", "hi")
+        self.orchestra("agent", "testing", "hi")
         self.assertEqual({path.name for path in (self.home / "chats").glob("*/*")}, {"recent", "chat-1"})
 
 

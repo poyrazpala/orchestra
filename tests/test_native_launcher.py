@@ -5,6 +5,7 @@ from io import BytesIO
 from pathlib import Path
 import re
 import runpy
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -12,10 +13,15 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from core import panel
 
-LAUNCHER = Path(__file__).resolve().parents[1] / "codex-orchestra"
+
+ROOT = Path(__file__).resolve().parents[1]
+PROGRAM = ROOT / "orchestra"
+LAUNCHER = ROOT / "core/panel.py"
 TAG = runpy.run_path(str(LAUNCHER))["TAG"]
 VERSION = TAG.removeprefix("rust-v")
+main = runpy.run_path(str(PROGRAM))["main"]
 LOCKFILE = f'[[package]]\nname = "codex-cli"\nversion = "{VERSION}"\n'
 
 
@@ -42,7 +48,7 @@ class NativeLauncherTests(unittest.TestCase):
             os.utime(checked_at, (prior_check, prior_check))
             with patch("shutil.which", return_value=str(official)):
                 self.assertFalse(is_recent(checked_at))
-            with patch("shutil.which", return_value=str(LAUNCHER)):
+            with patch("shutil.which", return_value=str(PROGRAM)):
                 self.assertTrue(is_recent(checked_at))
             with patch("shutil.which", return_value=None):
                 self.assertTrue(is_recent(checked_at))
@@ -238,27 +244,66 @@ class NativeLauncherTests(unittest.TestCase):
     def test_build_diagnostic_identifies_missing_rust(self):
         with tempfile.TemporaryDirectory() as directory:
             result = subprocess.run(
-                [sys.executable, LAUNCHER, "--build"],
+                [sys.executable, PROGRAM, "build"],
                 env=dict(os.environ, PATH="/usr/bin:/bin", HOME=directory),
                 capture_output=True, text=True,
             )
-        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn("rustup", result.stderr)
 
-    def test_forwarding_preserves_explicit_workspace_and_inline_arguments(self):
-        launcher = runpy.run_path(str(LAUNCHER))
-        with (
-            patch.dict(launcher["launch"].__globals__, start_background_update=lambda: None),
-            patch("os.execv") as execute,
-            patch.object(Path, "is_file", return_value=True),
-        ):
-            launcher["launch"](["-C", "/path with spaces", "--no-alt-screen"])
-        binary, arguments = execute.call_args.args
-        self.assertEqual(arguments, [str(binary), "-C", "/path with spaces", "--no-alt-screen"])
+    def test_codex_gets_its_arguments_as_they_are(self):
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / "codex"
+            for typed, passed in (
+                ([], []), (["codex"], []), (["codex", "--help"], ["--help"]), (["codex", "codex"], ["codex"]),
+                (["codex", "-C", "/path with spaces", "exec", "--", "usage"], ["-C", "/path with spaces", "exec", "--", "usage"]),
+            ):
+                with (
+                    self.subTest(typed=typed), patch.object(panel, "BINARY", binary), patch.object(sys, "argv", ["orchestra", *typed]),
+                    patch.object(panel, "start_background_update"), patch("os.execv") as execute,
+                ):
+                    binary.touch()
+                    main()
+                    execute.assert_called_once_with(binary, [str(binary), *passed])
+                    binary.unlink()
+                    with self.assertRaisesRegex(RuntimeError, "orchestra build"):
+                        main()
 
-    def test_launch_preserves_cwd_for_shell_entry_and_gates_background_updates(self):
+    def test_each_command_starts_its_own_work(self):
+        for typed, function, arguments in (
+            (["build"], "build", ()), (["test"], "run_panel_tests", ()),
+            (["update"], "update", (False,)), (["update", "--background"], "update", (True,)),
+        ):
+            with (self.subTest(typed=typed), patch.object(sys, "argv", ["orchestra", *typed]),
+                  patch.object(panel, function) as work):
+                main()
+                work.assert_called_once_with(*arguments)
+
+    def test_background_update_starts_this_program(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with (patch.object(panel, "BUILD", Path(directory)), patch.object(panel, "update_is_recent", return_value=False),
+                  patch("subprocess.Popen") as start):
+                panel.start_background_update()
+        self.assertEqual(start.call_args.args[0], [sys.executable, str(PROGRAM), "update", "--background"])
+        self.assertTrue(PROGRAM.is_file())
+
+    def test_failed_tool_is_reported_without_a_traceback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home, tools = Path(directory) / "home", Path(directory) / "bin"
+            for folder in (home, tools):
+                folder.mkdir()
+            copy = Path(directory) / "copy"
+            shutil.copytree(ROOT, copy, ignore=shutil.ignore_patterns(".*", "__pycache__", "tests", "benchmark"))
+            for name in ("cargo", "rustup", "git"):
+                (tools / name).write_text("#!/bin/sh\nexit 7\n")
+                (tools / name).chmod(0o755)
+            result = subprocess.run([sys.executable, copy / "orchestra", "build"], capture_output=True, text=True,
+                                    env=dict(os.environ, PATH=f"{tools}:/usr/bin:/bin", HOME=str(home)))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertRegex(result.stderr, r"^Hata  .*exit status 7")
+
+    def test_only_an_interactive_start_looks_for_updates(self):
         launcher = runpy.run_path(str(LAUNCHER))
-        root = launcher["ROOT"]
         calls = []
         with (
             patch.dict(launcher["launch"].__globals__, start_background_update=lambda: calls.append(True)),
@@ -267,19 +312,12 @@ class NativeLauncherTests(unittest.TestCase):
             patch.object(sys.stdin, "isatty", return_value=True),
             patch.object(sys.stdout, "isatty", return_value=True),
         ):
-            launcher["launch"]([], preserve_cwd=True)
-            binary, arguments = execute.call_args.args
-            self.assertEqual(arguments, [str(binary)])
+            launcher["launch"]([])
             self.assertEqual(len(calls), 1)
-
-            launcher["launch"]([], preserve_cwd=False)
-            binary, arguments = execute.call_args.args
-            self.assertEqual(arguments, [str(binary), "-C", str(root)])
-            self.assertEqual(len(calls), 2)
-
             for skipped_args in (["--version"], ["--help"]):
-                launcher["launch"](skipped_args, preserve_cwd=True)
-            self.assertEqual(len(calls), 2)
+                launcher["launch"](skipped_args)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(execute.call_count, 3)
 
     def test_build_cleans_up_temp_source_and_target_after_install(self):
         build = runpy.run_path(str(LAUNCHER))["build"]
@@ -347,7 +385,7 @@ class NativeLauncherTests(unittest.TestCase):
                     script_host=fetch_host,
                 ),
                 patch("shutil.which", return_value="git"),
-                patch.dict(os.environ, {"ORKESTRA_KEEP_BUILD_CACHE": "1"}, clear=True),
+                patch.dict(os.environ, {"ORCHESTRA_KEEP_BUILD_CACHE": "1"}, clear=True),
                 patch("subprocess.check_output", side_effect=tool_output),
                 patch("subprocess.run", side_effect=run_cargo),
             ):

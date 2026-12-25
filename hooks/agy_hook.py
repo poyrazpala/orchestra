@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Put the Chief in charge of an Antigravity chat, and pause Orchestra when the user picks a model with /model.
 
-Antigravity starts this file before every model call, after `orkestra hook install` has registered
+Antigravity starts this file before every model call, after `orchestra hook install` has registered
 it. It reads a JSON description of the call from stdin and answers on stdout, where it can add a
 message to the chat. An error must never hold up the user's work, so it ends in an empty answer.
 It runs isolated and cannot import its neighbours; what they and the hook for Claude Code share with it is
@@ -18,22 +18,22 @@ from tempfile import NamedTemporaryFile
 
 
 ROOT = Path(__file__).resolve().parents[1]
-NAME = "orkestra-model-pause"
+NAME = "orchestra-model-pause"
 # Antigravity adds this sentence below the user's message. A new chat starts with "from None to".
 SWITCH = re.compile(r"The user changed setting `Model Selection` from (?!None to )")
-NOTE_TAG = "[ORKESTRA_PAUSED]"
+NOTE_TAG = "[ORCHESTRA_PAUSED]"
 # The terminal shows a hook's message only to the model, so the model has to tell the user.
 NOTE = (
-    f"{NOTE_TAG} Kullanıcı /model ile tek bir model seçti; Orkestra duraklatıldı. Bu sohbetteki önceki "
-    "Orkestra rol atamaları artık geçerli değil. İşi Chief'e, başka bir sağlayıcıya veya başka bir modele "
+    f"{NOTE_TAG} Kullanıcı /model ile tek bir model seçti; Orchestra duraklatıldı. Bu sohbetteki önceki "
+    "Orchestra rol atamaları artık geçerli değil. İşi Chief'e, başka bir sağlayıcıya veya başka bir modele "
     "devretme; seçili modelle yap. Alt ajan gerekirse o da seçili modeli kullansın. Kullanıcı /orchestra "
-    "yazana kadar böyle devam et. Yanıtına tek cümleyle başla: Orkestra duraklatıldı, tekrar açmak için "
+    "yazana kadar böyle devam et. Yanıtına tek cümleyle başla: Orchestra duraklatıldı, tekrar açmak için "
     "/orchestra yaz. İstenen yanıt biçimi buna yer bırakmıyorsa bu cümleyi yazma."
 )
-CHIEF_TAG = "[ORKESTRA_CHIEF]"
+CHIEF_TAG = "[ORCHESTRA_CHIEF]"
 # Antigravity sums up a long chat, so the model gets the whole text again after this many bytes.
 MEMORY = 300_000
-CHIEF = """Orkestra açık ve bu sohbetin Chief'i sensin: kullanıcıyla sen konuşursun, işi kıdemli mühendis gibi \
+CHIEF = """Orchestra açık ve bu sohbetin Chief'i sensin: kullanıcıyla sen konuşursun, işi kıdemli mühendis gibi \
 baştan sona sen yönetirsin. Alt ajanların (modellerini kullanıcı seçti):
 {agents}
 {rules}
@@ -41,14 +41,14 @@ baştan sona sen yönetirsin. Alt ajanların (modellerini kullanıcı seçti):
   {outside} Dosya değiştirecek, komut veya test çalıştıracak ya da görsel üretecek işte --write, rolün önceki işiyle \
 ilgisi olmayan yeni işte --new ekle. Mesajda ' yerine ’ yaz. İş dakikalar sürebilir: komut bitene kadar bekle ve aynı \
 mesajı ikinci kez gönderme. Bu roller için invoke_subagent kullanma."""
-MESSENGER = """Orkestra açık ve bu sohbetin Chief'i ayrı bir oturumda çalışıyor: {chief}. Sen yalnızca aracısın. \
+MESSENGER = """Orchestra açık ve bu sohbetin Chief'i ayrı bir oturumda çalışıyor: {chief}. Sen yalnızca aracısın. \
 Kullanıcının mesajı iletilmek üzere kaydedildi. Şu komut onu Chief'e iletir ve yanıtını yazar:
 {command} chief --host antigravity
 - {outside}
 - İstek dosya değişikliği, komut veya test gerektiriyorsa --write ekle. Chief bu sohbeti görmez: mesajda görsel ya da \
 ek varsa veya daha önce burada başka bir iş konuşulduysa gerekenleri --note 'açıklama' ile anlat.
 - Chief alt ajanlarını da çalıştırdığı için yanıt dakikalar sürebilir. Komut bitene kadar bekle, ikinci kez başlatma.
-- Komutun yazdığı yanıtı kullanıcıya olduğu gibi göster: kısaltma, değiştirme, yorum ekleme. [orkestra] ile \
+- Komutun yazdığı yanıtı kullanıcıya olduğu gibi göster: kısaltma, değiştirme, yorum ekleme. [orchestra] ile \
 başlayan durum satırlarını gösterme. Hata çıkarsa hatayı göster. İşi kendin yapma.
 - Kullanıcının sonraki her mesajında da böyle yap."""
 # Its sandbox lets no provider through, and a first try inside it would cost a model call.
@@ -56,19 +56,19 @@ OUTSIDE = "Komutu tek başına ve sandbox dışında çalıştır (BypassSandbox
 NEXT_MESSAGE = "Bu mesaj da kaydedildi. Chief'e ilet ve yanıtını olduğu gibi göster: {command} chief --host antigravity"
 
 
-def orkestra_home():
-    return Path(os.environ.get("ORKESTRA_HOME") or (Path.home() / ".orkestra")).expanduser()
+def orchestra_home():
+    return Path(os.environ.get("ORCHESTRA_HOME") or (Path.home() / ".orchestra")).expanduser()
 
 
 def profile_path():
-    return orkestra_home() / "agy-orchestra.json"
+    return orchestra_home() / "agy-orchestra.json"
 
 
 def chat_folder(host, chat):
     """Where a chat keeps the sessions of its agents and the user's message for a Chief on another tool."""
     if not re.fullmatch(r"[\w-]+", chat):
         raise ValueError("Sohbet kimliği geçersiz.")
-    return orkestra_home() / "chats" / host / chat
+    return orchestra_home() / "chats" / host / chat
 
 
 def chief_rules():
@@ -146,7 +146,7 @@ def newest_message(transcript):
 def lead(roles, event, transcript, request):
     """Tell the chat once that it is the Chief, or have it pass every message on to the Chief's own session."""
     chief = roles.get("chief") or roles.get("chef")
-    command = shlex.quote(str(ROOT / "orkestra"))
+    command = shlex.quote(str(ROOT / "orchestra"))
     here = not chief or (chief["provider"] == "antigravity" and chat_runs(chief))
     if here:
         text = CHIEF.format(agents=roster(roles), rules=chief_rules(), command=command, outside=OUTSIDE)
@@ -165,7 +165,7 @@ def lead(roles, event, transcript, request):
 
 
 def answer(event):
-    if os.environ.get("ORKESTRA_TASK") or event.get("rootConversationId") != event.get("conversationId"):
+    if os.environ.get("ORCHESTRA_TASK") or event.get("rootConversationId") != event.get("conversationId"):
         return {}  # A task that Orchestra started, or a subagent: the user does not pick models there.
     path = profile_path()
     profile = json.loads(path.read_text(encoding="utf-8"))
@@ -186,7 +186,7 @@ def answer(event):
             note = lead(profile["roles"], event, transcript, request)
     else:
         # A chat that got the roles still carries them from before the pause.
-        roles = max(transcript.rfind(b"orkestra roles"), transcript.rfind(CHIEF_TAG.encode()))
+        roles = max(transcript.rfind(b"orchestra roles"), transcript.rfind(CHIEF_TAG.encode()))
         told = roles <= transcript.rfind(NOTE_TAG.encode()) or event["invocationNum"] > 0
         if profile["paused_by"] != "model" or told or "/orchestra" in request:
             return {}

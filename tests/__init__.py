@@ -18,7 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 # HOME may already point to the temporary home of a parent test process.
 REAL_HOME = Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()
-LIVE_DIRS = (ROOT / ".orkestra", REAL_HOME / ".orkestra", REAL_HOME / ".codex", REAL_HOME / ".gemini",
+LIVE_DIRS = (ROOT / ".orchestra", REAL_HOME / ".orchestra", REAL_HOME / ".codex", REAL_HOME / ".gemini",
              REAL_HOME / ".claude", REAL_HOME / ".config" / "opencode", REAL_HOME / ".local" / "share" / "opencode")
 LIVE_TOOLS = ("codex", "agy", "opencode", "claude", "npm", "npx", "cargo", "rustup")
 # A trailing separator keeps `.codex-old` from counting as `.codex`; a live folder can be a link.
@@ -40,13 +40,13 @@ for _tool in LIVE_TOOLS:
                          f"echo 'tests: {_tool} is blocked' >&2\nexit 97\n")
     _stand_in.chmod(0o755)
 os.environ.update({
-    "HOME": str(HOME), "ORKESTRA_HOME": str(HOME / ".orkestra"), "CODEX_HOME": str(HOME / ".codex"),
+    "HOME": str(HOME), "ORCHESTRA_HOME": str(HOME / ".orchestra"), "CODEX_HOME": str(HOME / ".codex"),
     "PATH": f"{SANDBOX / 'bin'}{os.pathsep}{os.environ.get('PATH', os.defpath)}",
     "PYTHONDONTWRITEBYTECODE": "1",
 })
 # The tests may themselves run inside a chat of one of the tools.
 for _name in ("CODEX_THREAD_ID", "ANTIGRAVITY_ROOT_CONVERSATION_ID", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT",
-              "CLAUDE_CONFIG_DIR", "CODEX_SANDBOX", "ORKESTRA_TASK"):
+              "CLAUDE_CONFIG_DIR", "CODEX_SANDBOX", "ORCHESTRA_TASK"):
     os.environ.pop(_name, None)
 sys.dont_write_bytecode = True
 if str(ROOT) not in sys.path:

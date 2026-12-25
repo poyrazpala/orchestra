@@ -1,4 +1,4 @@
-//! Orkestra panel opened by `/orchestra`.
+//! Orchestra panel opened by `/orchestra`.
 //!
 //! `/orchestra` opens the role-model screen. **Kaydet** persists each role’s provider, model,
 //! and effort. The panel uses the same navigation as the other Codex pickers.
@@ -27,7 +27,7 @@ pub(crate) const ORCHESTRA_PANEL_VIEW_ID: &str = "orchestra-panel";
 const ORCHESTRA_PANEL_SUBTITLE: &str =
     "Chief seninle konuşur ve işi yönetir, diğer roller onun alt ajanlarıdır.";
 
-/// Outcome of the Orkestra panel, routed back to the chat widget through the app event loop.
+/// Outcome of the Orchestra panel, routed back to the chat widget through the app event loop.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum OrchestraPanelEvent {
     Cancel {
@@ -55,6 +55,8 @@ pub(crate) enum OrchestraPanelEvent {
     },
     SelectManual(RoleDraft),
     Save(RoleDraft),
+    /// The output of one of `REPORTS`.
+    Report(Result<String, String>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -122,7 +124,7 @@ impl Provider {
         }
     }
 
-    /// Why a role cannot use this tool. `orkestra` has the same rules.
+    /// Why a role cannot use this tool. `orchestra` has the same rules.
     fn refuses(self, role: Role) -> Option<&'static str> {
         match self {
             Self::OpenCode if role != Role::Execution => {
@@ -174,25 +176,41 @@ impl Eq for LoadingView {}
 const LOADING_VIEW_ID: &str = "orchestra-loading";
 const PROFILE: &str = "orchestra-role-models.json";
 const PAUSED_MARKER: &str = "orchestra-paused";
+/// Commands of `orchestra` that show their output in the chat: `/orchestra usage`.
+const REPORTS: [&str; 2] = ["usage", "doctor"];
 
-/// The folder of the Orkestra installation that this program belongs to.
+/// The folder of the Orchestra installation that this program belongs to.
 fn installation() -> Result<std::path::PathBuf, String> {
     let exe = std::env::current_exe()
         .and_then(std::fs::canonicalize)
         .map_err(|e| e.to_string())?;
     exe.ancestors()
         .nth(3)
-        .filter(|_| exe.ends_with(".orkestra/native/codex"))
+        .filter(|_| exe.ends_with(".orchestra/native/codex"))
         .map(std::path::Path::to_path_buf)
-        .ok_or_else(|| "Orkestra kurulum dizini bulunamadı.".to_string())
+        .ok_or_else(|| "Orchestra kurulum dizini bulunamadı.".to_string())
+}
+
+fn run_orchestra(args: &[&str]) -> Result<std::process::Output, String> {
+    let root = installation()?;
+    std::process::Command::new(root.join("orchestra"))
+        .args(args)
+        .output()
+        .map_err(|e| e.to_string())
+}
+
+/// `orchestra doctor` ends with an error code when it has found a problem, and the output names it.
+fn report(command: &str) -> Result<String, String> {
+    let output = run_orchestra(&[command])?;
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if text.is_empty() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    Ok(text)
 }
 
 fn model_catalog(provider: Provider) -> Result<Vec<CatalogModel>, String> {
-    let root = installation()?;
-    let output = std::process::Command::new(root.join("orkestra"))
-        .args(["models", provider.slug(), "--json"])
-        .output()
-        .map_err(|e| e.to_string())?;
+    let output = run_orchestra(&["models", provider.slug(), "--json"])?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
     }
@@ -331,7 +349,7 @@ impl ChatWidget {
         }
         if self.set_orchestra_paused(true).is_ok() {
             self.add_info_message(
-                "Tek model seçildi; Orkestra duraklatıldı. Sonraki istekler yalnız bu modelle \
+                "Tek model seçildi; Orchestra duraklatıldı. Sonraki istekler yalnız bu modelle \
                  yapılır. Tekrar açmak için /orchestra yaz."
                     .into(),
                 None,
@@ -454,7 +472,7 @@ impl ChatWidget {
         let back = E::Cancel {
             request: draft.request,
         };
-        let mut params = picker("Orkestra · Rol modelleri".into(), subtitle, items, back);
+        let mut params = picker("Orchestra · Rol modelleri".into(), subtitle, items, back);
         params.view_id = Some(ORCHESTRA_PANEL_VIEW_ID);
         params.max_visible_rows = params.items.len();
         params.footer_hint = Some(standard_popup_hint_line());
@@ -497,12 +515,28 @@ impl ChatWidget {
         )
     }
 
-    /// Open the Orkestra panel, carrying any inline `/orchestra <istek>` text into the screen.
+    /// Open the Orchestra panel, carrying any inline `/orchestra <istek>` text into the screen.
+    /// The name of a report alone shows that report instead.
     pub(crate) fn open_orchestra_panel(&mut self, request: Option<String>) {
-        let (draft, notice) = orchestra_panel_sets::load_effective_draft(
-            &self.config.codex_home,
-            normalized_request(request),
-        );
+        let request = normalized_request(request);
+        if let Some(command) = REPORTS
+            .into_iter()
+            .find(|name| request.as_deref() == Some(*name))
+        {
+            self.add_info_message(
+                format!("orchestra {command} çalışıyor…"),
+                /*hint*/ None,
+            );
+            let tx = self.app_event_tx.clone();
+            tokio::task::spawn_blocking(move || {
+                tx.send(AppEvent::OrchestraPanel(OrchestraPanelEvent::Report(
+                    report(command),
+                )));
+            });
+            return;
+        }
+        let (draft, notice) =
+            orchestra_panel_sets::load_effective_draft(&self.config.codex_home, request);
         self.role_picker(draft, notice);
         self.request_redraw();
     }
@@ -687,14 +721,16 @@ impl ChatWidget {
                 }
                 Ok(was_paused) => {
                     let message = if draft.roles.is_empty() {
-                        "Orkestra rol atamaları kapalı.".to_string()
+                        "Orchestra rol atamaları kapalı.".to_string()
                     } else if was_paused {
-                        "Orkestra yeniden etkinleştirildi.".to_string()
+                        "Orchestra yeniden etkinleştirildi.".to_string()
                     } else {
                         match &draft.source {
-                            DraftSource::Manual => "Orkestra rol modelleri kaydedildi.".to_string(),
+                            DraftSource::Manual => {
+                                "Orchestra rol modelleri kaydedildi.".to_string()
+                            }
                             DraftSource::Set { kind, .. } => {
-                                format!("Orkestra {} seti kaydedildi.", kind.label())
+                                format!("Orchestra {} seti kaydedildi.", kind.label())
                             }
                         }
                     };
@@ -705,6 +741,12 @@ impl ChatWidget {
                     });
                 }
             },
+            OrchestraPanelEvent::Report(Ok(text)) => self.add_plain_history_lines(
+                text.lines()
+                    .map(|line| Line::from(line.to_string()))
+                    .collect(),
+            ),
+            OrchestraPanelEvent::Report(Err(error)) => self.add_error_message(error),
             OrchestraPanelEvent::Cancel { request } => {
                 if let Some(request) = normalized_request(request)
                     && self.bottom_pane.composer_text().is_empty()

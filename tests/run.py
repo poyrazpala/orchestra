@@ -4,7 +4,7 @@
     python3 -m tests.run security launcher   only files whose name contains a word
     python3 -m tests.run --coverage          also measure line coverage (requirements-dev.txt)
 
-The Codex panel has its own Rust tests: ./codex-orchestra --test
+The Codex panel has its own Rust tests: ./orchestra test
 """
 import argparse
 import os
@@ -19,7 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = ROOT / "tests"
 # The slowest files start first so they do not run alone at the end.
-SLOW = ("test_orchestra_benchmark_matrix", "test_orkestra", "test_security")
+SLOW = ("test_orchestra_benchmark_matrix", "test_orchestra", "test_security")
 
 
 def discover(words):
@@ -31,7 +31,7 @@ def discover(words):
 def command(path, coverage):
     prefix = [sys.executable, "-m"]
     if coverage:
-        prefix += ["coverage", "run", "--parallel-mode", f"--source={ROOT}", "--omit=*/tests/*,*/.orkestra/*", "-m"]
+        prefix += ["coverage", "run", "--parallel-mode", f"--source={ROOT}", "--omit=*/tests/*,*/.orchestra/*", "-m"]
     return prefix + ["unittest", "tests." + path.stem]
 
 

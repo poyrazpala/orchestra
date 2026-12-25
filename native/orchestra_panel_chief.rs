@@ -2,9 +2,9 @@
 //!
 //! A Chief on Codex leads the chat itself. The chat runs the Chief's model, and the other Codex
 //! roles are its own subagents. With a Chief on another tool the chat passes the user's messages
-//! on with `orkestra chief` and shows the answers.
+//! on with `orchestra chief` and shows the answers.
 
-use super::orchestra_panel_sets::{read_effective_roles, resolve_orkestra_home};
+use super::orchestra_panel_sets::{read_effective_roles, resolve_orchestra_home};
 use super::*;
 use std::collections::HashMap;
 use std::io::Write;
@@ -14,10 +14,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// How a Chief works. The Antigravity hook reads the same file.
 const RULES: &str = include_str!("orchestra_chief_rules.md");
 const REPLACED: &str =
-    "Bu sohbetteki önceki Orkestra talimatlarının yerine artık şunlar geçerli.\n";
-const PAUSED: &str = "Orkestra duraklatıldı: kullanıcı /model ile tek bir model seçti.";
-const CLOSED: &str = "Orkestra kapatıldı: kayıtlı rol ataması kalmadı.";
-const CANCELLED: &str = "Bu sohbetteki önceki Orkestra rol atamaları artık geçerli değil. İşi \
+    "Bu sohbetteki önceki Orchestra talimatlarının yerine artık şunlar geçerli.\n";
+const PAUSED: &str = "Orchestra duraklatıldı: kullanıcı /model ile tek bir model seçti.";
+const CLOSED: &str = "Orchestra kapatıldı: kayıtlı rol ataması kalmadı.";
+const CANCELLED: &str = "Bu sohbetteki önceki Orchestra rol atamaları artık geçerli değil. İşi \
     Chief'e, başka bir sağlayıcıya veya başka bir modele devretme; seçili modelle yap. Alt ajan \
     gerekirse o da seçili modeli kullansın.";
 /// Newer models run commands in a script. It returns to the model every 30 seconds unless it says
@@ -105,8 +105,8 @@ pub(crate) fn start_with_chief(
 /// The program that reaches the agents outside Codex.
 fn command() -> String {
     installation().map_or_else(
-        |_| "orkestra".into(),
-        |root| root.join("orkestra").to_string_lossy().into_owned(),
+        |_| "orchestra".into(),
+        |root| root.join("orchestra").to_string_lossy().into_owned(),
     )
 }
 
@@ -122,12 +122,12 @@ fn quoted(command: &str) -> String {
     shlex::try_quote(command).map_or_else(|_| command.into(), Into::into)
 }
 
-/// What `orkestra` keeps for a chat.
+/// What `orchestra` keeps for a chat.
 fn chat_folder(home: &Path, id: ThreadId) -> PathBuf {
     home.join("chats/codex").join(id.to_string())
 }
 
-/// Put the user's words where `orkestra chief` finds them. The model would have to repeat them,
+/// Put the user's words where `orchestra chief` finds them. The model would have to repeat them,
 /// and could change them.
 fn keep_message(home: &Path, id: ThreadId, text: &str) -> std::io::Result<()> {
     let folder = chat_folder(home, id);
@@ -145,7 +145,10 @@ fn keep_message(home: &Path, id: ThreadId, text: &str) -> std::io::Result<()> {
 
 impl Assignment {
     fn name(&self) -> String {
-        let effort = self.effort.as_ref().map(|effort| format!(", efor {effort}"));
+        let effort = self
+            .effort
+            .as_ref()
+            .map(|effort| format!(", efor {effort}"));
         format!(
             "{} {}{}",
             self.provider.slug(),
@@ -166,11 +169,11 @@ impl ChatWidget {
             .filter(|id| own && self.collab_agent_metadata(*id).agent_nickname.is_none())
     }
 
-    fn orkestra_home(&self) -> Result<PathBuf, String> {
+    fn orchestra_home(&self) -> Result<PathBuf, String> {
         if cfg!(test) {
-            return Ok(self.config.codex_home.join("orkestra").to_path_buf());
+            return Ok(self.config.codex_home.join("orchestra").to_path_buf());
         }
-        resolve_orkestra_home()
+        resolve_orchestra_home()
     }
 
     /// The effort of a Codex role. A role without one uses the model's default.
@@ -300,7 +303,7 @@ impl ChatWidget {
     /// The user has stopped a turn. Codex lets its commands go on, so tell the agents outside
     /// Codex to stop. A chat that never had one has no folder.
     pub(in crate::chatwidget) fn stop_orchestra_agents(&self, turn_id: &str) {
-        if let (Some(id), Ok(home)) = (self.orchestra_chat(), self.orkestra_home()) {
+        if let (Some(id), Ok(home)) = (self.orchestra_chat(), self.orchestra_home()) {
             let _ = std::fs::write(chat_folder(&home, id).join("stop"), turn_id);
         }
     }
@@ -327,7 +330,8 @@ impl ChatWidget {
         let turn_running = self.turn_lifecycle.agent_turn_running;
         if !turn_running && self.follow_orchestra_chief() {
             let model = self.current_model();
-            let message = format!("Orkestra rolleri değişti. Bu sohbet artık {model} ile sürüyor.");
+            let message =
+                format!("Orchestra rolleri değişti. Bu sohbet artık {model} ile sürüyor.");
             self.add_info_message(message, /*hint*/ None);
         }
         let paused = self.is_orchestra_paused();
@@ -341,7 +345,7 @@ impl ChatWidget {
                 text
             };
             let kept = self
-                .orkestra_home()
+                .orchestra_home()
                 .and_then(|home| keep_message(&home, id, words).map_err(|err| err.to_string()));
             if let Err(err) = kept {
                 self.add_error_message(format!("Mesaj Chief için kaydedilemedi: {err}"));
@@ -433,7 +437,7 @@ impl ChatWidget {
             agents.join("\n")
         };
         format!(
-            "Orkestra açık ve bu sohbetin Chief'i sensin: kullanıcıyla sen konuşursun, işi kıdemli \
+            "Orchestra açık ve bu sohbetin Chief'i sensin: kullanıcıyla sen konuşursun, işi kıdemli \
              mühendis gibi baştan sona sen yönetirsin. Alt ajanların aşağıda. Kullanıcı işin onlara \
              verilmesini ve bu modelleri açıkça istedi; başka yerde yazan alt ajan ve model \
              kuralları bu roller için geçerli değil.\n\
@@ -458,7 +462,7 @@ impl ChatWidget {
 
 fn messenger_text(chief: &Assignment, command: &str) -> String {
     format!(
-        "Orkestra açık ve bu sohbetin Chief'i ayrı bir oturumda çalışıyor: {}. Sen yalnızca \
+        "Orchestra açık ve bu sohbetin Chief'i ayrı bir oturumda çalışıyor: {}. Sen yalnızca \
          aracısın. Kullanıcının mesajı iletilmek üzere kaydedildi. Şu komut onu Chief'e iletir ve \
          yanıtını yazar:\n\
          {} chief --host codex\n\
@@ -468,7 +472,7 @@ fn messenger_text(chief: &Assignment, command: &str) -> String {
          gerekenleri --note 'açıklama' ile anlat.\n\
          - {WAIT} Aynı mesaj için ikinci kez başlatma.\n\
          - Komutun yazdığı yanıtı kullanıcıya olduğu gibi göster: kısaltma, değiştirme, yorum \
-         ekleme. [orkestra] ile başlayan durum satırlarını gösterme. Hata çıkarsa hatayı göster. \
+         ekleme. [orchestra] ile başlayan durum satırlarını gösterme. Hata çıkarsa hatayı göster. \
          İşi kendin yapma.\n\
          - Kullanıcının sonraki her mesajında da böyle yap.",
         chief.name(),

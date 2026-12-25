@@ -5,17 +5,18 @@ import json
 import os
 from pathlib import Path
 import re
-import runpy
 import subprocess
 import sys
 import tempfile
 import unittest
 
+from core import panel
+
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILLS = sorted((ROOT / ".agents" / "skills").glob("*/SKILL.md"))
 DOCUMENTS = [ROOT / "README.md", ROOT / "AGENTS.md", *SKILLS]
-PROGRAMS = ("orkestra", "codex-orchestra", "benchmark/orchestra-benchmark", "benchmark/orchestra-matrix")
+PROGRAMS = ("orchestra", "benchmark/orchestra-benchmark", "benchmark/orchestra-matrix")
 
 
 class PackageLayout(unittest.TestCase):
@@ -36,8 +37,7 @@ class PackageLayout(unittest.TestCase):
             for name in PROGRAMS:
                 link = folder / Path(name).name
                 link.symlink_to(ROOT / name)
-                # The launcher passes everything on to Codex when it is started through a link.
-                for program in (ROOT / name, link) if name != "codex-orchestra" else (ROOT / name,):
+                for program in (ROOT / name, link):
                     with self.subTest(program=program):
                         result = subprocess.run([program, "--help"], cwd=folder, capture_output=True, text=True, timeout=30)
                         self.assertEqual(result.returncode, 0, result.stderr)
@@ -45,12 +45,12 @@ class PackageLayout(unittest.TestCase):
 
     def test_documented_commands_exist(self):
         commands = {tuple(match.split()) for document in DOCUMENTS
-                    for match in re.findall(r"(?:^|[`\s/])orkestra ((?:roles|hook) [a-z]+|[a-z]+)\b", document.read_text())}
+                    for match in re.findall(r"(?:`|\./)orchestra ((?:roles|hook) [a-z]+|[a-z]+)\b", document.read_text())}
         self.assertGreater(len(commands), 6)
-        for command in sorted(commands):
+        for command in sorted(commands - {("codex",)}):  # Its --help is that of Codex.
             with self.subTest(command=command):
                 parts = command[:1] if command[0] == "hook" else command
-                result = subprocess.run([sys.executable, ROOT / "orkestra", *parts, "--help"], capture_output=True, text=True)
+                result = subprocess.run([sys.executable, ROOT / "orchestra", *parts, "--help"], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(command[-1], result.stdout)
 
@@ -64,11 +64,11 @@ class PackageLayout(unittest.TestCase):
                 self.assertRegex(header, r"\ndescription: Use when .+\n")
 
     def test_every_panel_source_reaches_the_build(self):
-        sources = {path.name for path in runpy.run_path(str(ROOT / "codex-orchestra"))["NEW_FILES"].values()}
+        sources = {path.name for path in panel.NEW_FILES.values()}
         self.assertEqual(sources, {path.name for path in (ROOT / "native").iterdir() if path.suffix in (".rs", ".md")})
 
     def test_role_names_are_the_same_in_every_part(self):
-        profile = subprocess.run([sys.executable, ROOT / "orkestra", "roles", "show"], capture_output=True, text=True).stdout
+        profile = subprocess.run([sys.executable, ROOT / "orchestra", "roles", "show"], capture_output=True, text=True).stdout
         roles = re.findall(r"^\| \d+ \| `(\w+)`", profile, re.M)
         self.assertEqual(roles[0], "chief")
         self.assertEqual(len(roles), 8)
@@ -87,7 +87,7 @@ class PackageLayout(unittest.TestCase):
             for key in ("chef", "chief"):
                 path = Path(directory) / f"{key}.json"
                 path.write_text(json.dumps({"active": True, "paused_by": None, "roles": {key: lead}}))
-                answers.append(subprocess.run([sys.executable, ROOT / "orkestra", "roles", "--file", path, "show"],
+                answers.append(subprocess.run([sys.executable, ROOT / "orchestra", "roles", "--file", path, "show"],
                                               capture_output=True, text=True, env=dict(os.environ)).stdout)
         self.assertEqual(*answers)
         self.assertIn("`chief`", answers[0])

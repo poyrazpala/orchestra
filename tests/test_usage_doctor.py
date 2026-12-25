@@ -32,7 +32,7 @@ class HomeCase(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.home = Path(directory.name).resolve()
-        environment = patch.dict(os.environ, HOME=str(self.home), ORKESTRA_HOME=str(self.home / "orkestra"),
+        environment = patch.dict(os.environ, HOME=str(self.home), ORCHESTRA_HOME=str(self.home / "orchestra"),
                                  CODEX_HOME=str(self.home / "codex"))
         environment.start()
         self.addCleanup(environment.stop)
@@ -64,7 +64,7 @@ class Ledger(HomeCase):
         self.assertEqual([row["messages"] for row in usage.summary(9)], [2])
 
     def test_answer_survives_when_nothing_can_be_written(self):
-        with patch.dict(os.environ, ORKESTRA_HOME="/dev/null/x"):
+        with patch.dict(os.environ, ORCHESTRA_HOME="/dev/null/x"):
             usage.record("codex", "testing", CODEX, 1, None, True)
         self.assertEqual(usage.summary(7), [])
 

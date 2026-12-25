@@ -434,7 +434,7 @@ class AntigravityAdapterTests(unittest.TestCase):
             "permissions": {"allow": [], "ask": [], "deny": ["command(*)", "read_file(*)"]},
         })
         # The /model hook must leave benchmark calls alone.
-        self.assertEqual(captured["env"]["ORKESTRA_TASK"], "1")
+        self.assertEqual(captured["env"]["ORCHESTRA_TASK"], "1")
         self.assertEqual(captured["env"]["HOME"], os.environ["HOME"])
 
     def test_agy_explicit_total_and_error_sanitization(self):

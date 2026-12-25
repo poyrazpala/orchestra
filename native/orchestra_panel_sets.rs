@@ -334,11 +334,11 @@ fn expand_tilde(raw: &str, home: Option<&Path>) -> Result<PathBuf, String> {
     Ok(PathBuf::from(raw))
 }
 
-pub(super) fn resolve_orkestra_home() -> Result<PathBuf, String> {
+pub(super) fn resolve_orchestra_home() -> Result<PathBuf, String> {
     let home_dir = std::env::var_os("HOME")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from);
-    if let Some(raw) = std::env::var_os("ORKESTRA_HOME") {
+    if let Some(raw) = std::env::var_os("ORCHESTRA_HOME") {
         let text = raw.to_string_lossy();
         let trimmed = text.trim();
         if !trimmed.is_empty() {
@@ -346,12 +346,12 @@ pub(super) fn resolve_orkestra_home() -> Result<PathBuf, String> {
         }
     }
     home_dir
-        .map(|dir| dir.join(".orkestra"))
-        .ok_or_else(|| "ORKESTRA_HOME veya HOME bulunamadı.".into())
+        .map(|dir| dir.join(".orchestra"))
+        .ok_or_else(|| "ORCHESTRA_HOME veya HOME bulunamadı.".into())
 }
 
 pub(super) fn load_benchmark_store_from_env() -> Result<BenchmarkStore, String> {
-    let home = resolve_orkestra_home()?;
+    let home = resolve_orchestra_home()?;
     load_benchmark_store(&home.join(BENCHMARK_STORE_FILE))
 }
 
@@ -463,7 +463,7 @@ pub(crate) fn sets_picker(
         E::SelectManual(draft.clone()),
     ));
     let mut params = picker(
-        "Orkestra · Kayıtlı model setleri".into(),
+        "Orchestra · Kayıtlı model setleri".into(),
         subtitle,
         items,
         E::Roles(draft),
@@ -480,23 +480,23 @@ pub(super) fn role_picker_subtitle(
 ) -> String {
     match source {
         DraftSource::Manual => match (request, paused) {
-            (Some(request), true) => format!("Orkestra duraklatıldı (/model) · İstek: {request}"),
+            (Some(request), true) => format!("Orchestra duraklatıldı (/model) · İstek: {request}"),
             (Some(request), false) => format!("İstek: {request}"),
             (None, true) => {
-                "Orkestra duraklatıldı (/model). Etkinleştirmek için Kaydet seç.".to_string()
+                "Orchestra duraklatıldı (/model). Etkinleştirmek için Kaydet seç.".to_string()
             }
             (None, false) => ORCHESTRA_PANEL_SUBTITLE.to_string(),
         },
         DraftSource::Set { kind, run_id, .. } => match (request, paused) {
             (Some(request), true) => format!(
-                "Orkestra duraklatıldı (/model) · Set: {} ({run_id}) · İstek: {request}",
+                "Orchestra duraklatıldı (/model) · Set: {} ({run_id}) · İstek: {request}",
                 kind.label()
             ),
             (Some(request), false) => {
                 format!("Set: {} ({run_id}) · İstek: {request}", kind.label())
             }
             (None, true) => format!(
-                "Orkestra duraklatıldı (/model) · Set: {} ({run_id}). Etkinleştirmek için Kaydet seç.",
+                "Orchestra duraklatıldı (/model) · Set: {} ({run_id}). Etkinleştirmek için Kaydet seç.",
                 kind.label()
             ),
             (None, false) => format!(
@@ -509,10 +509,12 @@ pub(super) fn role_picker_subtitle(
 
 pub(super) fn save_description(source: &DraftSource, paused: bool) -> String {
     match (source, paused) {
-        (DraftSource::Manual, true) => "Orkestra'yı yeniden etkinleştir ve seçimleri kaydet".into(),
+        (DraftSource::Manual, true) => {
+            "Orchestra'yı yeniden etkinleştir ve seçimleri kaydet".into()
+        }
         (DraftSource::Manual, false) => "Seçimleri kaydet; sonraki tüm işlerde kullanılır".into(),
         (DraftSource::Set { .. }, true) => {
-            "Orkestra'yı yeniden etkinleştir ve aktif set snapshot'ını kaydet".into()
+            "Orchestra'yı yeniden etkinleştir ve aktif set snapshot'ını kaydet".into()
         }
         (DraftSource::Set { kind, .. }, false) => {
             format!(

@@ -1,9 +1,9 @@
 """Chief and its agents: every role keeps one open session per chat.
 
-The Chief is the model that the user talks to. `orkestra agent` gives one of its agents a message:
+The Chief is the model that the user talks to. `orchestra agent` gives one of its agents a message:
 the first one opens a session at the role's provider and every later one continues it, so that a
 correction does not pay for a new start. When the Chief runs on another tool than the chat,
-`orkestra chief` carries the user's message to the Chief's own session, runs the agents it asks
+`orchestra chief` carries the user's message to the Chief's own session, runs the agents it asks
 for, and prints its answer.
 """
 from concurrent.futures import ThreadPoolExecutor
@@ -40,7 +40,7 @@ ROLE_NEEDS = {
     "image_generation": " Görseli gerçek üretim aracıyla oluştur ve dosya yolunu yaz. Araç yoksa bunu bildir.",
     "computer_use": " Gerçek arayüz aracını kullan ve sonucu ekrandan doğrula. Araç yoksa bunu bildir.",
 }
-AGENT_OPENING = """Orkestra'da {role} rolündesin: bir Chief'in alt ajanısın ve yalnızca ona yanıt verirsin. \
+AGENT_OPENING = """Orchestra'da {role} rolündesin: bir Chief'in alt ajanısın ve yalnızca ona yanıt verirsin. \
 İşi kendin yap, başka ajan başlatma. Bu oturum açık kalır; sonraki mesajlar düzeltme veya yeni iş olabilir. \
 Yanıtına sonucu, kanıtını (dosya:satır, çalıştırdığın komut ve çıktısı) ve yapamadığın kısmı kısaca yaz. \
 Denemediğin şeyi yapılmış gibi yazma. \
@@ -48,7 +48,7 @@ Kaydedilmemiş işi silen veya geçmişi değiştiren git komutlarını (reset -
 gerekiyorsa bunu bildir.{needs} {permission}
 
 """
-CHIEF_OPENING = """Orkestra'nın Chief'isin. Kullanıcı seninle aracı bir sohbet üzerinden konuşur ve son yanıtın \
+CHIEF_OPENING = """Orchestra'nın Chief'isin. Kullanıcı seninle aracı bir sohbet üzerinden konuşur ve son yanıtın \
 ona olduğu gibi gösterilir; doğrudan ona yaz. İşi kıdemli mühendis gibi baştan sona sen yönetirsin.
 {agents}
 
@@ -68,7 +68,7 @@ DELEGATE = re.compile(r"^[ \t]*<delegate\b([^>\n]*)>(.*?)</delegate>[ \t]*$", re
 
 
 def _note(text):
-    print(f"[orkestra] {text}", file=sys.stderr, flush=True)
+    print(f"[orchestra] {text}", file=sys.stderr, flush=True)
 
 
 def open_chats():
@@ -78,7 +78,7 @@ def open_chats():
 
 def open_chat(host=None):
     """Return the tool and the folder of the chat that started this command."""
-    if os.environ.get("ORKESTRA_TASK"):
+    if os.environ.get("ORCHESTRA_TASK"):
         raise ValueError("Alt ajan başka ajan başlatamaz. İşi kendin yap veya eksiği Chief'e bildir.")
     outside = "Komutu sandbox dışında yeniden çalıştır."
     if os.environ.get("CODEX_SANDBOX"):
@@ -178,10 +178,10 @@ def _changes(before, folder):
         with suppress(RuntimeError):
             names.update(git("diff", "--name-only", "--no-renames", "-z", old, new).stdout.split("\0")[:-1] if old else ())
     if not names:
-        return f"\n\n[orkestra] Git'e göre bu sırada hiçbir dosya değişmedi (yok sayılan dosyalara bakılmadı).{commit}"
+        return f"\n\n[orchestra] Git'e göre bu sırada hiçbir dosya değişmedi (yok sayılan dosyalara bakılmadı).{commit}"
     shown = ", ".join(name if name.isprintable() else ascii(name) for name in sorted(names)[:NAMED_FILES])
     more = f" ve {len(names) - NAMED_FILES} dosya daha" if len(names) > NAMED_FILES else ""
-    return f"\n\n[orkestra] Git'e göre bu sırada değişen dosyalar: {shown}{more}.{commit}"
+    return f"\n\n[orchestra] Git'e göre bu sırada değişen dosyalar: {shown}{more}.{commit}"
 
 
 def send(chat, role, selection, workspace, message, *, opening=AGENT_OPENING, facts=None, write=False, new=False):

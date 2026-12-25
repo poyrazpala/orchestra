@@ -13,7 +13,7 @@ import time
 from zoneinfo import ZoneInfo
 
 from core.providers import CATALOG_TIMEOUT, _executable, _invoke, _json_events
-from hooks.agy_hook import orkestra_home
+from hooks.agy_hook import orchestra_home
 
 
 TOKENS = ("input", "cached", "output")
@@ -25,7 +25,7 @@ AGY_LIMITS = {"weekly limit remaining": "haftalık", "five hour limit remaining"
 
 
 def ledger():
-    return orkestra_home() / "usage.jsonl"
+    return orchestra_home() / "usage.jsonl"
 
 
 def record(host, role, selection, seconds, tokens, done):

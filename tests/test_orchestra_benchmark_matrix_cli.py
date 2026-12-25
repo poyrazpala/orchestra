@@ -49,7 +49,7 @@ class MatrixCommandTests(unittest.TestCase):
 
         with (
             tempfile.TemporaryDirectory() as directory,
-            patch.dict(os.environ, {"ORKESTRA_HOME": directory}),
+            patch.dict(os.environ, {"ORCHESTRA_HOME": directory}),
             patch("benchmark.orchestra_benchmark_matrix_cli.build_plan", return_value=plan),
             patch("benchmark.orchestra_benchmark_matrix_cli.run_matrix", side_effect=run_with_fake) as run,
             redirect_stderr(StringIO()),
@@ -90,7 +90,7 @@ class MatrixCommandTests(unittest.TestCase):
     def test_spent_quota_explains_how_to_continue(self):
         with (
             tempfile.TemporaryDirectory() as directory,
-            patch.dict(os.environ, {"ORKESTRA_HOME": directory}),
+            patch.dict(os.environ, {"ORCHESTRA_HOME": directory}),
             patch("benchmark.orchestra_benchmark_matrix_cli.build_plan"),
             patch("benchmark.orchestra_benchmark_matrix_cli.run_matrix",
                   side_effect=ProviderLimitError("codex reached its usage limit.")),

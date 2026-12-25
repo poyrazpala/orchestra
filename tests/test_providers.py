@@ -246,7 +246,7 @@ class OpenSessions(ProviderCase):
 
     def test_every_tool_knows_that_orchestra_started_it(self):
         tool = self.folder / "tool"
-        tool.write_text('#!/bin/sh\nprintf "%s %s %s" "$ORKESTRA_TASK" "$EXTRA" "$HOME"\n')
+        tool.write_text('#!/bin/sh\nprintf "%s %s %s" "$ORCHESTRA_TASK" "$EXTRA" "$HOME"\n')
         tool.chmod(0o755)
         self.assertEqual(providers._invoke([str(tool)], env={"EXTRA": "x"}).stdout, f"1 x {os.environ['HOME']}")
 

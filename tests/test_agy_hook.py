@@ -33,26 +33,26 @@ class HookCase(unittest.TestCase):
         self.home = Path(directory.name).resolve()
         self.settings = self.home / ".gemini" / "antigravity-cli" / "settings.json"
         self.settings.parent.mkdir(parents=True)
-        self.profile = self.home / ".orkestra" / "agy-orchestra.json"
+        self.profile = self.home / ".orchestra" / "agy-orchestra.json"
         self.transcript = self.home / "transcript_full.jsonl"
         self.env = {**os.environ, "HOME": str(self.home)}
-        self.env.pop("ORKESTRA_HOME")
+        self.env.pop("ORCHESTRA_HOME")
         self.choose("Gemini 4 Neon (High)")
 
     def choose(self, model):
         """What /model leaves in the settings of Antigravity."""
         self.settings.write_text(json.dumps({"model": model}))
 
-    def orkestra(self, *args):
-        return subprocess.run([sys.executable, str(ROOT / "orkestra"), *args], env=self.env, text=True,
+    def orchestra(self, *args):
+        return subprocess.run([sys.executable, str(ROOT / "orchestra"), *args], env=self.env, text=True,
                               capture_output=True, timeout=20)
 
     def activate(self):
-        result = self.orkestra("roles", "set", "testing", "codex", "m")
+        result = self.orchestra("roles", "set", "testing", "codex", "m")
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def state(self):
-        result = self.orkestra("roles", "show", "--json")
+        result = self.orchestra("roles", "show", "--json")
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
@@ -82,7 +82,7 @@ class HookCase(unittest.TestCase):
         return "".join(step["systemMessage"]["systemMessage"] for step in answer.get("injectSteps", []))
 
     def assertActive(self, answer):
-        self.assertNotIn("ORKESTRA_PAUSED", self.text(answer))
+        self.assertNotIn("ORCHESTRA_PAUSED", self.text(answer))
         self.assertTrue(self.state()["active"])
 
 
@@ -109,7 +109,7 @@ class ModelChoice(HookCase):
         with self.transcript.open("a") as handle:
             handle.write('{"type": "USER_INPUT", "conte')
         self.assertFalse(self.state()["active"])
-        self.assertEqual(self.orkestra("roles", "resume").returncode, 0)
+        self.assertEqual(self.orchestra("roles", "resume").returncode, 0)
         self.assertPaused(self.call())
 
     def test_choice_made_before_the_first_message_pauses_too(self):
@@ -124,8 +124,8 @@ class ModelChoice(HookCase):
     def test_resuming_accepts_the_new_model(self):
         self.choose("Claude Opus 5.5 (Medium)")
         self.assertPaused(self.call(message("Merhaba")))
-        self.assertEqual(self.orkestra("roles", "resume").returncode, 0)
-        self.assertActive(self.call(message("Orkestra ile devam")))
+        self.assertEqual(self.orchestra("roles", "resume").returncode, 0)
+        self.assertActive(self.call(message("Orchestra ile devam")))
 
     def test_profile_from_before_the_hook_is_not_paused_without_a_known_model(self):
         self.profile.write_text(json.dumps({"active": True, "paused_by": None, "roles": {"chef": ROLES["testing"]}}))
@@ -143,7 +143,7 @@ class ModelChoice(HookCase):
     def test_subagents_and_delegated_tasks_do_not_pause(self):
         switch = message("Görev", ("A", "B"))
         self.assertActive(self.call(switch, conversationId="sub"))
-        self.env["ORKESTRA_TASK"] = "1"
+        self.env["ORCHESTRA_TASK"] = "1"
         self.assertActive(self.call(switch))
 
 
@@ -153,14 +153,14 @@ class ChiefInTheChat(HookCase):
     HERE = ("antigravity", "gemini-4-neon-high")
 
     def chief(self, provider, model, *extra):
-        result = self.orkestra("roles", "set", "chief", provider, model, *extra)
+        result = self.orchestra("roles", "set", "chief", provider, model, *extra)
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def note(self, answer):
         return {"type": "SYSTEM_MESSAGE", "content": self.text(answer)}
 
     def waiting(self):
-        path = self.home / ".orkestra" / "chats" / "antigravity" / "c" / "messages.jsonl"
+        path = self.home / ".orchestra" / "chats" / "antigravity" / "c" / "messages.jsonl"
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
     def setUp(self):
@@ -171,7 +171,7 @@ class ChiefInTheChat(HookCase):
         self.chief(*self.HERE)
         answer = self.call(message("Merhaba"))
         text = self.text(answer)
-        for part in ("Chief'i sensin", "- testing: codex m", "Alt ajan bu sohbeti görmez", f"{ROOT / 'orkestra'} agent ROL",
+        for part in ("Chief'i sensin", "- testing: codex m", "Alt ajan bu sohbeti görmez", f"{ROOT / 'orchestra'} agent ROL",
                      "BypassSandbox true"):
             self.assertIn(part, text)
         self.assertNotIn("- chief", text)
@@ -187,24 +187,24 @@ class ChiefInTheChat(HookCase):
         filler = {"type": "TOOL", "content": "x" * 300_000}
         self.assertIn("sensin", self.text(self.call(note, filler, message("Devam"))))
         self.assertEqual(self.call(filler, note, message("Devam")), {})
-        self.assertEqual(self.orkestra("roles", "pause").returncode, 0)
+        self.assertEqual(self.orchestra("roles", "pause").returncode, 0)
         paused = self.note(self.call(note, message("Tek modelle")))
         self.assertIn("artık geçerli değil", paused["content"])
-        self.assertEqual(self.orkestra("roles", "resume").returncode, 0)
-        self.assertIn("sensin", self.text(self.call(note, paused, message("Orkestra ile"))))
-        self.assertEqual(self.orkestra("roles", "set", "testing", "codex", "other").returncode, 0)
+        self.assertEqual(self.orchestra("roles", "resume").returncode, 0)
+        self.assertIn("sensin", self.text(self.call(note, paused, message("Orchestra ile"))))
+        self.assertEqual(self.orchestra("roles", "set", "testing", "codex", "other").returncode, 0)
         self.assertIn("- testing: codex other", self.text(self.call(note, message("Devam"))))
 
     def test_chat_passes_messages_on_to_a_chief_on_another_tool(self):
         self.chief("codex", "gpt-x", "--effort", "high")
         first = self.call(message("Hatayı\ndüzelt", ("None", "Gemini 4 Neon (High)")))
-        for part in ("codex gpt-x, efor high", "Sen yalnızca aracısın", f"{ROOT / 'orkestra'} chief", "--write", "olduğu gibi göster",
+        for part in ("codex gpt-x, efor high", "Sen yalnızca aracısın", f"{ROOT / 'orchestra'} chief", "--write", "olduğu gibi göster",
                      "BypassSandbox true"):
             self.assertIn(part, self.text(first))
         self.assertEqual(self.waiting(), ["Hatayı\ndüzelt"])
         second = self.text(self.call(message("Hatayı düzelt"), self.note(first), message("Test et")))
         self.assertEqual(self.waiting(), ["Hatayı\ndüzelt", "Test et"])
-        self.assertIn(f"{ROOT / 'orkestra'} chief", second)
+        self.assertIn(f"{ROOT / 'orchestra'} chief", second)
         self.assertLess(len(second), 260)
 
     def test_every_message_is_passed_on_once_whatever_starts_the_model(self):
@@ -235,28 +235,28 @@ class ChiefInTheChat(HookCase):
         self.assertEqual(self.call(message("Merhaba"), ANSWER, invocationNum=1), {})
         self.assertEqual(self.call(message("Merhaba"), conversationId="sub"), {})
         self.assertEqual(self.call(message("")), {})
-        self.env["ORKESTRA_TASK"] = "1"
+        self.env["ORCHESTRA_TASK"] = "1"
         self.assertEqual(self.call(message("Merhaba")), {})
         self.assertEqual(self.waiting(), [])
 
     def test_message_is_kept_private_and_inside_its_folder(self):
         self.chief("codex", "gpt-x")
         self.call(message("gizli"))
-        folder = self.home / ".orkestra" / "chats" / "antigravity" / "c"
+        folder = self.home / ".orchestra" / "chats" / "antigravity" / "c"
         self.assertEqual(folder.stat().st_mode & 0o077, 0)
         self.assertEqual(self.call(message("Merhaba"), conversationId="../../x", rootConversationId="../../x"), {})
-        self.assertEqual(list((self.home / ".orkestra" / "chats").glob("**/*.jsonl")), [folder / "messages.jsonl"])
+        self.assertEqual(list((self.home / ".orchestra" / "chats").glob("**/*.jsonl")), [folder / "messages.jsonl"])
 
 
 class PausedChats(HookCase):
     """A pause applies to every chat, also to those whose history still carries the roles."""
 
-    USED = {"type": "TOOL", "content": "$ orkestra roles show --json\n{...}"}
+    USED = {"type": "TOOL", "content": "$ orchestra roles show --json\n{...}"}
 
     def setUp(self):
         super().setUp()
         self.activate()
-        self.assertEqual(self.orkestra("roles", "pause").returncode, 0)
+        self.assertEqual(self.orchestra("roles", "pause").returncode, 0)
 
     def test_chat_that_used_orchestra_is_told_once(self):
         answer = self.call(message("/orchestra"), self.USED, message("Devam"))
@@ -276,9 +276,9 @@ class PausedChats(HookCase):
         self.assertEqual(self.call(self.USED, message("/orchestra")), {})
 
     def test_pause_for_another_reason_and_cleared_roles_stay_silent(self):
-        self.assertEqual(self.orkestra("roles", "pause", "--reason", "user").returncode, 0)
+        self.assertEqual(self.orchestra("roles", "pause", "--reason", "user").returncode, 0)
         self.assertEqual(self.call(self.USED, message("Devam")), {})
-        self.assertEqual(self.orkestra("roles", "clear").returncode, 0)
+        self.assertEqual(self.orchestra("roles", "clear").returncode, 0)
         self.assertEqual(self.call(self.USED, message("Devam")), {})
 
 
@@ -318,24 +318,24 @@ class Registration(HookCase):
         self.hooks.parent.mkdir()
         self.hooks.write_text(json.dumps(other))
         for _ in range(2):  # Installing twice changes nothing.
-            result = self.orkestra("hook", "install")
+            result = self.orchestra("hook", "install")
             self.assertEqual(result.returncode, 0, result.stderr)
             installed = json.loads(self.hooks.read_text())
-            self.assertEqual(installed.pop("orkestra-model-pause")["PreInvocation"][0]["type"], "command")
+            self.assertEqual(installed.pop("orchestra-model-pause")["PreInvocation"][0]["type"], "command")
             self.assertEqual(installed, other)
-        self.assertEqual(self.orkestra("hook", "remove").returncode, 0)
+        self.assertEqual(self.orchestra("hook", "remove").returncode, 0)
         self.assertEqual(json.loads(self.hooks.read_text()), other)
 
     def test_installing_covers_a_profile_saved_before_the_hook(self):
         self.profile.parent.mkdir()
         self.profile.write_text(json.dumps({"active": True, "paused_by": None, "roles": {"chef": ROLES["testing"]}}))
-        self.assertEqual(self.orkestra("hook", "install").returncode, 0)
+        self.assertEqual(self.orchestra("hook", "install").returncode, 0)
         self.assertActive(self.call(message("Merhaba")))
         self.choose("Claude Opus 5.5 (Medium)")
         self.assertEqual(set(self.call(message("Merhaba", ("None", "Claude Opus 5.5 (Medium)")))), {"injectSteps"})
         paused = {"active": False, "paused_by": "model", "roles": {"chief": ROLES["testing"]}}
         self.assertEqual(self.state(), paused)
-        self.assertEqual(self.orkestra("hook", "install").returncode, 0)
+        self.assertEqual(self.orchestra("hook", "install").returncode, 0)
         self.assertEqual(self.state(), paused)
 
     def test_linked_hooks_file_stays_a_link(self):
@@ -344,15 +344,15 @@ class Registration(HookCase):
         target.write_text("{}")
         self.hooks.parent.mkdir()
         self.hooks.symlink_to(target)
-        self.assertEqual(self.orkestra("hook", "install").returncode, 0)
+        self.assertEqual(self.orchestra("hook", "install").returncode, 0)
         self.assertTrue(self.hooks.is_symlink())
-        self.assertEqual(list(json.loads(target.read_text())), ["orkestra-model-pause"])
+        self.assertEqual(list(json.loads(target.read_text())), ["orchestra-model-pause"])
 
     def test_remove_deletes_a_file_that_only_held_this_hook(self):
-        self.assertEqual(self.orkestra("hook", "install").returncode, 0)
+        self.assertEqual(self.orchestra("hook", "install").returncode, 0)
         self.assertTrue(self.hooks.exists())
         for _ in range(2):
-            self.assertEqual(self.orkestra("hook", "remove").returncode, 0)
+            self.assertEqual(self.orchestra("hook", "remove").returncode, 0)
             self.assertFalse(self.hooks.exists())
 
     def test_broken_hooks_file_is_not_overwritten(self):
@@ -361,28 +361,28 @@ class Registration(HookCase):
             self.hooks.write_text(content)
             for action in ("install", "remove"):
                 with self.subTest(content=content, action=action):
-                    self.assertEqual(self.orkestra("hook", action).returncode, 2)
+                    self.assertEqual(self.orchestra("hook", action).returncode, 2)
                     self.assertEqual(self.hooks.read_text(), content)
 
     def test_empty_hooks_file_is_accepted(self):
         self.hooks.parent.mkdir()
         self.hooks.write_text("\n")
-        self.assertEqual(self.orkestra("hook", "install").returncode, 0)
-        self.assertEqual(list(json.loads(self.hooks.read_text())), ["orkestra-model-pause"])
+        self.assertEqual(self.orchestra("hook", "install").returncode, 0)
+        self.assertEqual(list(json.loads(self.hooks.read_text())), ["orchestra-model-pause"])
 
     def test_registered_command_works_from_any_folder_and_an_unusual_path(self):
         copy = self.home / "it's a \"copy\" $HOME"
         copy.mkdir()
-        shutil.copy2(ROOT / "orkestra", copy / "orkestra")
+        shutil.copy2(ROOT / "orchestra", copy / "orchestra")
         for name in ("core", "hooks", "native"):
             shutil.copytree(ROOT / name, copy / name)
         self.activate()
-        result = subprocess.run([sys.executable, str(copy / "orkestra"), "hook", "install"], env=self.env,
+        result = subprocess.run([sys.executable, str(copy / "orchestra"), "hook", "install"], env=self.env,
                                 text=True, capture_output=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
         # A module with a standard name in the current folder must not be loaded.
         (self.hooks.parent / "json.py").write_text("raise SystemExit('planted module was loaded')")
-        command = json.loads(self.hooks.read_text())["orkestra-model-pause"]["PreInvocation"][0]["command"]
+        command = json.loads(self.hooks.read_text())["orchestra-model-pause"]["PreInvocation"][0]["command"]
         self.transcript.write_text(json.dumps(message("Devam", ("A", "B"))) + "\n")
         event = {"invocationNum": 0, "transcriptPath": str(self.transcript)}
         result = subprocess.run(["sh", "-c", command], cwd=self.hooks.parent, env=self.env, text=True,
@@ -390,16 +390,16 @@ class Registration(HookCase):
         self.assertEqual((result.returncode, result.stderr), (0, ""))
         self.assertPaused(json.loads(result.stdout))
         # A checkout that was moved or deleted takes its hook with it.
-        self.assertEqual(self.orkestra("roles", "resume").stderr, "")
+        self.assertEqual(self.orchestra("roles", "resume").stderr, "")
         shutil.rmtree(copy)
-        self.assertIn("hook install", self.orkestra("roles", "show").stderr)
+        self.assertIn("hook install", self.orchestra("roles", "show").stderr)
 
     def test_missing_hook_is_pointed_out_without_changing_the_output(self):
         self.activate()
-        before = self.orkestra("roles", "show")
+        before = self.orchestra("roles", "show")
         self.assertIn("hook install", before.stderr)
-        self.assertEqual(self.orkestra("hook", "install").returncode, 0)
-        after = self.orkestra("roles", "show")
+        self.assertEqual(self.orchestra("hook", "install").returncode, 0)
+        after = self.orchestra("roles", "show")
         self.assertEqual((after.stderr, after.stdout), ("", before.stdout))
 
 

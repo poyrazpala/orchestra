@@ -165,7 +165,7 @@ fi
 cli_stdout="$tmp_dir/.agy.stdout"
 cli_stderr="$tmp_dir/.agy.stderr"
 # The /model hook must not take a delegated run for the user's own chat.
-(cd "$work_dir" && ORKESTRA_TASK=1 "$agy_bin" "$@") >"$cli_stdout" 2>"$cli_stderr"
+(cd "$work_dir" && ORCHESTRA_TASK=1 "$agy_bin" "$@") >"$cli_stdout" 2>"$cli_stderr"
 cli_status=$?
 
 if [ "$cli_status" -ne 0 ]; then

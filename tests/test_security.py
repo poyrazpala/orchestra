@@ -31,7 +31,7 @@ TEXTS = {name: path.read_text(encoding="utf-8") for name, path in FILES.items()}
 PRODUCT = {name: text for name, text in TEXTS.items() if not name.startswith("tests/")}
 CODE = {name: ast.parse(text) for name, text in PRODUCT.items()
         if name.endswith(".py") or text.startswith("#!/usr/bin/env python3")}
-RUST = {name: text for name, text in PRODUCT.items() if name.endswith(".rs") or name == "codex-orchestra"}
+RUST = {name: text for name, text in PRODUCT.items() if name.endswith(".rs") or name == "core/panel.py"}
 
 
 def mentions(tree):
@@ -49,7 +49,7 @@ class SourceRules(unittest.TestCase):
     """Constructs that could hide a way in. A new use has to be added here on purpose."""
 
     def test_every_program_is_checked(self):
-        self.assertLessEqual({"orkestra", "codex-orchestra", "core/providers.py", "core/agents.py", "core/usage.py", "core/doctor.py",
+        self.assertLessEqual({"orchestra", "core/panel.py", "core/providers.py", "core/agents.py", "core/usage.py", "core/doctor.py",
                               "hooks/agy_hook.py", "benchmark/orchestra-benchmark", "benchmark/orchestra_benchmark.py"}, set(CODE))
         self.assertIn("native/orchestra_panel.rs", RUST)
 
@@ -60,8 +60,8 @@ class SourceRules(unittest.TestCase):
             r"|subprocess\.(run|Popen|call|check_\w+|get\w+)|importlib.*|runpy.*"
             r"|(builtins|os|subprocess|sys|shutil|signal) as \w+")
         self.assertEqual({(name, used) for name, tree in CODE.items() for used in mentions(tree) if risky.fullmatch(used)}, {
-            ("codex-orchestra", "os.execv"), ("codex-orchestra", "subprocess.Popen"),
-            ("codex-orchestra", "subprocess.check_output"), ("codex-orchestra", "subprocess.run"),
+            ("core/panel.py", "os.execv"), ("core/panel.py", "subprocess.Popen"),
+            ("core/panel.py", "subprocess.check_output"), ("core/panel.py", "subprocess.run"),
             ("core/providers.py", "subprocess.Popen"), ("core/providers.py", "subprocess.run"), ("core/providers.py", "os.kill"),
             ("benchmark/orchestra_benchmark_providers.py", "subprocess.Popen"),
             ("benchmark/orchestra_benchmark_providers.py", "os.killpg"),
@@ -94,7 +94,7 @@ class SourceRules(unittest.TestCase):
 
     def test_panel_starts_only_the_model_catalog_and_opens_no_connection(self):
         commands = [match for text in RUST.values() for match in re.findall(r"Command::new\(.*", text)]
-        self.assertEqual(commands, ['Command::new(root.join("orkestra"))'])
+        self.assertEqual(commands, ['Command::new(root.join("orchestra"))'])
         for name, text in RUST.items():
             with self.subTest(file=name):
                 self.assertNotRegex(text, r"\bunsafe\b|\breqwest\b|\bhyper\b|TcpStream|UdpSocket|include_bytes!|libc::")
@@ -102,7 +102,7 @@ class SourceRules(unittest.TestCase):
     def test_outside_addresses_are_the_known_sources(self):
         hosts = {(name, host) for name, text in PRODUCT.items() if name in CODE or name in RUST or name.endswith(".sh")
                  for host in re.findall(r"\b(?:https?|wss?|ssh|git)://([^/\s\"')]+)", text)}
-        self.assertEqual(hosts, {("codex-orchestra", "github.com"), ("codex-orchestra", "rustup.rs")})
+        self.assertEqual(hosts, {("core/panel.py", "github.com"), ("core/panel.py", "rustup.rs")})
 
     def test_no_provider_is_told_to_skip_its_permissions(self):
         for name, text in PRODUCT.items():
@@ -130,7 +130,7 @@ class PublishedFiles(unittest.TestCase):
     def test_nothing_points_outside_and_only_programs_can_be_started(self):
         self.assertEqual([name for name, path in FILES.items() if path.is_symlink()], [])
         self.assertEqual({name for name, path in FILES.items() if os.access(path, os.X_OK)}, {
-            "orkestra", "codex-orchestra", "benchmark/orchestra-benchmark", "benchmark/orchestra-matrix",
+            "orchestra", "benchmark/orchestra-benchmark", "benchmark/orchestra-matrix",
             ".agents/skills/antigravity-delegation/scripts/delegate.sh",
         })
 

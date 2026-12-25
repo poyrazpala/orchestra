@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Build and launch a local Codex with a native /orchestra command."""
 
 from contextlib import contextmanager
@@ -15,8 +14,9 @@ from tempfile import TemporaryDirectory
 import time
 
 
-ROOT = Path(__file__).resolve().parent
-BUILD = ROOT / ".orkestra" / "native"
+ROOT = Path(__file__).resolve().parents[1]
+PROGRAM = ROOT / "orchestra"
+BUILD = ROOT / ".orchestra" / "native"
 BINARY = BUILD / "codex"
 TAG = "rust-v0.180.0"  # The release the patches below were written for and tested with.
 UPSTREAM = "https://github.com/openai/codex.git"
@@ -279,7 +279,7 @@ def rust_cargo():
         return str(user_cargo)
     raise RuntimeError(
         "Rust derleme araçları bulunamadı. https://rustup.rs üzerinden rustup kurup "
-        "./codex-orchestra --build komutunu tekrar çalıştır."
+        "orchestra build komutunu tekrar çalıştır."
     )
 
 
@@ -316,7 +316,7 @@ def apply_fast_build_defaults(cargo_env):
 
 
 def cleanup_build_artifacts(build_dir):
-    if os.environ.get("ORKESTRA_KEEP_BUILD_CACHE") == "1":
+    if os.environ.get("ORCHESTRA_KEEP_BUILD_CACHE") == "1":
         return
     for entry in build_dir.iterdir():
         if entry.is_dir() and not entry.is_symlink() and (
@@ -367,7 +367,7 @@ def run_panel_tests():
             [cargo, "test", "--locked", "--target-dir", BUILD / "target", "-p", "codex-tui", "--lib", "orchestra"],
             cwd=workspace, env=cargo_env, check=True,
         )
-    print("Derleme önbelleği korundu. ./codex-orchestra --build bitince siler.")
+    print("Derleme önbelleği korundu. orchestra build bitince siler.")
 
 
 def script_host(tag, folder):
@@ -413,7 +413,7 @@ def build(tag=None):
             binary.replace(BINARY)
         cleanup_build_artifacts(BUILD)
     print(f"Kuruldu. {BINARY}", flush=True)
-    print("Başlatmak için ./codex-orchestra")
+    print("Başlatmak için orchestra")
 
 
 def binary_version(binary):
@@ -471,7 +471,7 @@ def update_is_recent(checked_at):
     if official_cli:
         try:
             path = Path(official_cli)
-            if path.resolve() not in {BINARY.resolve(), (ROOT / "codex-orchestra").resolve()}:
+            if path.resolve() not in {BINARY.resolve(), PROGRAM}:
                 if max(path.lstat().st_mtime, path.stat().st_mtime) > checked_time:
                     return False
         except OSError:
@@ -486,41 +486,17 @@ def start_background_update():
         BUILD.mkdir(parents=True, exist_ok=True)
         with (BUILD / "update.log").open("a") as log:
             subprocess.Popen(
-                [sys.executable, str(ROOT / "codex-orchestra"), "--update-background"],
+                [sys.executable, str(PROGRAM), "update", "--background"],
                 stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
             )
     except OSError as error:
         print(f"Orchestra güncelleme kontrolü başlatılamadı. {error}", file=sys.stderr)
 
 
-def launch(args, preserve_cwd=False):
+def launch(args):
+    """Become Codex. It gets the arguments as they are."""
     if not BINARY.is_file():
-        raise RuntimeError("Yerel Codex henüz derlenmedi. ./codex-orchestra --build")
+        raise RuntimeError("Yerel Codex henüz derlenmedi. orchestra build")
     if sys.stdin.isatty() and sys.stdout.isatty() and args not in (["--version"], ["-V"], ["--help"], ["-h"]):
         start_background_update()
-    has_workspace = any(arg.startswith(("-C", "--cd=")) or arg == "--cd" for arg in args)
-    if not preserve_cwd and not has_workspace:
-        args = ["-C", str(ROOT), *args]
     os.execv(BINARY, [str(BINARY), *args])
-
-
-if __name__ == "__main__":
-    try:
-        shell_entry = Path(sys.argv[0]).is_symlink()
-        if sys.argv[1:] == ["--build"]:
-            build()
-        elif sys.argv[1:] == ["--test"]:
-            run_panel_tests()
-        elif sys.argv[1:] == ["--update"]:
-            update()
-        elif sys.argv[1:] == ["--update-background"]:
-            update(background=True)
-        elif not shell_entry and sys.argv[1:] == ["--help"]:
-            print("Kullanım: ./codex-orchestra --build | --test | --update | [CODEX SEÇENEKLERİ]")
-        else:
-            launch(sys.argv[1:], preserve_cwd=shell_entry)
-    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
-        print(f"Hata  {error}", file=sys.stderr)
-        sys.exit(1)
-    except KeyboardInterrupt:
-        sys.exit(130)

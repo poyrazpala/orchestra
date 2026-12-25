@@ -200,6 +200,55 @@ async fn slash_popup_and_inline_composer_input_open_panel_on_first_enter() {
 }
 
 #[tokio::test]
+async fn report_names_show_their_output_instead_of_the_panel() {
+    for command in ["usage", "doctor"] {
+        let (mut chat, mut events, mut operations) = chat_with_thread().await;
+        submit_composer_command(&mut chat, &format!("/orchestra {command}"));
+        assert!(chat.no_modal_or_popup_active());
+
+        let mut shown = String::new();
+        let report = loop {
+            match events.recv().await.expect("report event") {
+                AppEvent::OrchestraPanel(event) => break event,
+                AppEvent::InsertHistoryCell(cell) => {
+                    shown.push_str(&lines_to_single_string(&cell.display_lines(100)));
+                }
+                _ => {}
+            }
+        };
+        assert!(
+            shown.contains(&format!("orchestra {command} çalışıyor")),
+            "{shown}"
+        );
+        // The test program is not inside an installation.
+        assert!(
+            matches!(report, OrchestraPanelEvent::Report(Err(_))),
+            "{report:?}"
+        );
+        for (report, expected) in [
+            (report, "kurulum dizini bulunamadı"),
+            (
+                OrchestraPanelEvent::Report(Ok("Kota\n  codex  %40".into())),
+                "  codex  %40",
+            ),
+        ] {
+            chat.handle_orchestra_panel_event(report);
+            let shown = drain_insert_history(&mut events)
+                .iter()
+                .map(|lines| lines_to_single_string(lines))
+                .collect::<String>();
+            assert!(shown.contains(expected), "{shown}");
+        }
+        assert!(submitted_texts(&mut operations).is_empty());
+    }
+
+    // Any longer text is a request.
+    let (mut chat, _events, _operations) = chat_with_thread().await;
+    submit_composer_command(&mut chat, "/orchestra usage sayfasını düzelt");
+    assert!(panel_is_open(&chat));
+}
+
+#[tokio::test]
 async fn role_selection_persists_effort_until_changed_or_cleared() {
     use crate::chatwidget::orchestra_panel::{CatalogModel, OrchestraPanelEvent as E, Provider};
     let (mut chat, mut events, mut operations) = chat_with_thread().await;
@@ -314,10 +363,10 @@ async fn model_selection_pauses_orchestra_until_saved_again_via_orchestra() {
     assert!(!chat.is_orchestra_paused());
     assert_eq!(chat.orchestra_roles_json().as_deref(), Some(json));
 
-    submit_composer_command(&mut chat, "Orkestra ile devam et");
+    submit_composer_command(&mut chat, "Orchestra ile devam et");
     let texts = submitted_texts(&mut operations);
     assert_eq!(texts.len(), 1);
-    assert!(texts[0].contains("Orkestra ile devam et"));
+    assert!(texts[0].contains("Orchestra ile devam et"));
     assert!(texts[0].contains("codex test-model, efor medium"));
     assert!(!texts[0].contains("duraklatıldı"));
 }

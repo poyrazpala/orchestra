@@ -16,7 +16,7 @@ import unittest
 from unittest.mock import patch
 
 
-CLI = Path(__file__).resolve().parents[1] / "orkestra"
+CLI = Path(__file__).resolve().parents[1] / "orchestra"
 FAKE = '''#!/usr/bin/env python3
 import json, os, pathlib, sys
 args = sys.argv[1:]
@@ -116,7 +116,7 @@ class TerminalCase(unittest.TestCase):
         self.plan.write_text(json.dumps({"tasks": tasks}))
 
     def summary(self):
-        path, = self.workspace.glob(".orkestra/runs/*/summary.json")
+        path, = self.workspace.glob(".orchestra/runs/*/summary.json")
         return json.loads(path.read_text())
 
     def role_plan(self, assignments, tasks, *flags):
@@ -134,7 +134,7 @@ class TerminalFlow(TerminalCase):
         result = self.invoke("run", str(self.plan))
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         self.assertEqual(self.summary()["tasks"]["review"]["status"], "success")
-        path, = self.workspace.glob(".orkestra/runs/*/review.txt")
+        path, = self.workspace.glob(".orchestra/runs/*/review.txt")
         self.assertEqual(path.read_text().strip(), "gemini-test cevap")
 
     def test_unavailable_gemini_model_fails_without_running_another_model(self):
@@ -145,7 +145,7 @@ class TerminalFlow(TerminalCase):
         result = self.invoke("run", str(self.plan))
         self.assertEqual(result.returncode, 1, result.stderr + result.stdout)
         self.assertIn("kataloğunda bulunamadı", self.summary()["tasks"]["review"]["detail"])
-        self.assertFalse(list(self.workspace.glob(".orkestra/runs/*/review.txt")))
+        self.assertFalse(list(self.workspace.glob(".orchestra/runs/*/review.txt")))
 
     def test_failed_dependency_blocks_only_its_dependents(self):
         self.save([
@@ -171,7 +171,7 @@ class TerminalFlow(TerminalCase):
         result = self.invoke("run", str(self.plan), "--dry-run")
         self.assertEqual(result.returncode, 2, result.stderr + result.stdout)
         self.assertIn("döngü", result.stderr.lower())
-        self.assertFalse((self.workspace / ".orkestra").exists())
+        self.assertFalse((self.workspace / ".orchestra").exists())
 
     def test_codex_plans_then_terminal_configures_a_gemini_task(self):
         result = self.invoke("plan", str(self.plan), "Repo incele")
@@ -184,7 +184,7 @@ class TerminalFlow(TerminalCase):
         dry_run = self.invoke("run", str(self.plan), "--dry-run")
         self.assertEqual(dry_run.returncode, 0, dry_run.stderr)
         self.assertIn("gemini-test", dry_run.stdout)
-        self.assertFalse((self.workspace / ".orkestra").exists())
+        self.assertFalse((self.workspace / ".orchestra").exists())
 
     def supervised_plan(self):
         chief = {"provider": "codex", "model": "supervisor", "effort": "high"}
@@ -214,7 +214,7 @@ class TerminalFlow(TerminalCase):
         preview = self.invoke("run", str(self.plan), "--dry-run")
         self.assertEqual(preview.returncode, 0, preview.stderr)
         self.assertIn("Chief  codex/supervisor", preview.stdout)
-        self.assertFalse((self.workspace / ".orkestra").exists())
+        self.assertFalse((self.workspace / ".orchestra").exists())
 
     def reviews(self):
         """The session and the message of every review that the fake Chief has done."""
@@ -273,7 +273,7 @@ class TerminalFlow(TerminalCase):
         self.env["TEST_UI_STATUS"] = "completed"
         passed = self.invoke("run", str(self.plan))
         self.assertEqual(passed.returncode, 0, passed.stderr + passed.stdout)
-        path, = self.workspace.glob(".orkestra/runs/*/ui.txt")
+        path, = self.workspace.glob(".orchestra/runs/*/ui.txt")
         self.assertEqual(path.read_text(), "Settings visible")
 
     def test_role_models_apply_to_matching_tasks_and_preview(self):
@@ -462,7 +462,7 @@ class TerminalFlow(TerminalCase):
         self.assertFalse(self.plan.exists())
 
     def test_antigravity_roles_lifecycle_and_model_pause(self):
-        self.env["ORKESTRA_HOME"] = str(self.workspace / "orkestra-home")
+        self.env["ORCHESTRA_HOME"] = str(self.workspace / "orchestra-home")
         self.env["CODEX_HOME"] = str(self.workspace / "codex-home")
 
         initial = self.invoke("roles", "--json", "show")
@@ -515,7 +515,7 @@ class TerminalFlow(TerminalCase):
         self.assertEqual(json.loads(cleared.stdout), {"active": False, "paused_by": None, "roles": {}})
 
     def test_claude_is_refused_for_work_that_needs_tools_it_does_not_have(self):
-        self.env["ORKESTRA_HOME"] = str(self.workspace / "orkestra-home")
+        self.env["ORCHESTRA_HOME"] = str(self.workspace / "orchestra-home")
         for role in ("chief", "execution", "research"):
             result = self.invoke("roles", "set", role, "claude", "opus", "--effort", "xhigh")
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -526,7 +526,7 @@ class TerminalFlow(TerminalCase):
                 self.assertIn("a için Claude kullanılamaz", self.invoke("run", str(self.plan), "--dry-run").stderr)
 
     def test_opencode_models_execution_only_roles_and_task_execution(self):
-        self.env["ORKESTRA_HOME"] = str(self.workspace / "orkestra-home")
+        self.env["ORCHESTRA_HOME"] = str(self.workspace / "orchestra-home")
 
         models_json = self.invoke("models", "opencode", "--json")
         self.assertEqual(models_json.returncode, 0, models_json.stderr)
@@ -568,7 +568,7 @@ class TerminalFlow(TerminalCase):
         run = self.invoke("run", str(self.plan))
         self.assertEqual(run.returncode, 0, run.stderr + run.stdout)
         self.assertEqual(self.summary()["tasks"]["impl"]["status"], "success")
-        out_file, = self.workspace.glob(".orkestra/runs/*/impl.txt")
+        out_file, = self.workspace.glob(".orchestra/runs/*/impl.txt")
         self.assertEqual(out_file.read_text().strip(), "opencode/big-pickle (auto) cevap")
 
     def test_opencode_error_event_reports_reason_cleanly(self):
@@ -603,10 +603,10 @@ class TerminalFlow(TerminalCase):
         self.assertEqual([session for session, _ in self.reviews()], [None, "agy-chief"])
 
         self.env["TEST_REVIEW"] = json.dumps({"approved": False, "feedback": "Needs fix"})
-        existing = set(self.workspace.glob(".orkestra/runs/*/summary.json"))
+        existing = set(self.workspace.glob(".orchestra/runs/*/summary.json"))
         rejected_run = self.invoke("run", str(self.plan))
         self.assertEqual(rejected_run.returncode, 1)
-        latest, = set(self.workspace.glob(".orkestra/runs/*/summary.json")) - existing
+        latest, = set(self.workspace.glob(".orchestra/runs/*/summary.json")) - existing
         tasks = json.loads(latest.read_text())["tasks"]
         self.assertIn("Needs fix", tasks["first"]["detail"])
         self.assertEqual(tasks["next"]["status"], "blocked")
@@ -620,11 +620,11 @@ class TerminalFlow(TerminalCase):
         self.env["TEST_AGY_UI_RESPONSE"] = "UI_OK\nScreen verified"
         passed = self.invoke("run", str(self.plan))
         self.assertEqual(passed.returncode, 0, passed.stderr + passed.stdout)
-        out_files = sorted(self.workspace.glob(".orkestra/runs/*/ui.txt"))
+        out_files = sorted(self.workspace.glob(".orchestra/runs/*/ui.txt"))
         self.assertEqual(out_files[-1].read_text(), "Screen verified")
 
     def test_antigravity_roles_set_allows_antigravity_chief_and_computer_use(self):
-        self.env["ORKESTRA_HOME"] = str(self.workspace / "orkestra-home")
+        self.env["ORCHESTRA_HOME"] = str(self.workspace / "orchestra-home")
         for role in ("chief", "execution", "reasoning", "debugging", "testing", "research",
                      "image_generation", "computer_use"):
             with self.subTest(role=role):
@@ -668,7 +668,7 @@ class TerminalFlow(TerminalCase):
         shown = self.invoke("roles", "show", "--file", str(custom_file))
         self.assertEqual(shown.returncode, 0, shown.stderr)
         output = shown.stdout
-        self.assertIn("Antigravity Orkestra: Etkin", output)
+        self.assertIn("Antigravity Orchestra: Etkin", output)
         self.assertIn("| # | Rol | Sağlayıcı | Model | Efor |", output)
         for index, role in enumerate(
             ("chief", "reasoning", "execution", "debugging", "testing", "research", "image_generation", "computer_use"),
@@ -686,7 +686,7 @@ class TerminalFlow(TerminalCase):
         self.assertTrue(state["active"])
         self.assertEqual(set(state["roles"]), {"chief", "execution", "debugging"})
 
-        self.env["ORKESTRA_HOME"] = str(self.workspace / "orkestra-home")
+        self.env["ORCHESTRA_HOME"] = str(self.workspace / "orchestra-home")
         default_json = self.invoke("roles", "show", "--json")
         self.assertEqual(default_json.returncode, 0, default_json.stderr)
         self.assertEqual(json.loads(default_json.stdout), {"active": False, "paused_by": None, "roles": {}})
@@ -699,7 +699,7 @@ class OldChefName(TerminalCase):
 
     def setUp(self):
         super().setUp()
-        self.env["ORKESTRA_HOME"] = str(self.workspace / "home")
+        self.env["ORCHESTRA_HOME"] = str(self.workspace / "home")
         self.profile = self.workspace / "home" / "agy-orchestra.json"
         self.profile.parent.mkdir()
 
@@ -792,7 +792,7 @@ time.sleep(12)
                 self.assertEqual(process.wait(timeout=9), 130)
                 with self.assertRaises(ProcessLookupError):
                     os.kill(agent, 0)
-        summaries = [json.loads(path.read_text())["tasks"] for path in self.workspace.glob(".orkestra/runs/*/summary.json")]
+        summaries = [json.loads(path.read_text())["tasks"] for path in self.workspace.glob(".orchestra/runs/*/summary.json")]
         self.assertEqual([[task["status"] for task in tasks.values()] for tasks in summaries],
                          [["interrupted", "interrupted"]] * len(numbers))
 
@@ -811,10 +811,10 @@ class LoadedProgram(unittest.TestCase):
     def setUpClass(cls):
         sys.path.insert(0, str(CLI.parent))
         try:
-            loader = importlib.machinery.SourceFileLoader("orkestra_under_test", str(CLI))
+            loader = importlib.machinery.SourceFileLoader("orchestra_under_test", str(CLI))
             spec = importlib.util.spec_from_loader(loader.name, loader)
-            cls.orkestra = importlib.util.module_from_spec(spec)
-            loader.exec_module(cls.orkestra)
+            cls.orchestra = importlib.util.module_from_spec(spec)
+            loader.exec_module(cls.orchestra)
         finally:
             sys.path.remove(str(CLI.parent))
 
@@ -824,14 +824,14 @@ class RunResults(LoadedProgram):
 
     def execute(self, run_task, *tasks):
         tasks = [{"provider": "codex", "model": "m", "prompt": "p", **task} for task in tasks]
-        with tempfile.TemporaryDirectory() as directory, patch.object(self.orkestra, "run_task", run_task), \
+        with tempfile.TemporaryDirectory() as directory, patch.object(self.orchestra, "run_task", run_task), \
                 contextlib.redirect_stdout(io.StringIO()):
             folder = Path(directory)
             try:
-                code = self.orkestra.execute(tasks, folder, folder / "task.json", 2)
+                code = self.orchestra.execute(tasks, folder, folder / "task.json", 2)
             except KeyboardInterrupt:
                 code = "interrupted"
-            summary, = folder.glob(".orkestra/runs/*/summary.json")
+            summary, = folder.glob(".orchestra/runs/*/summary.json")
             return code, json.loads(summary.read_text(encoding="utf-8"))["tasks"]
 
     def test_unexpected_error_fails_one_task_and_the_others_continue(self):
@@ -862,7 +862,7 @@ class RoleAndTaskRules(LoadedProgram):
         task.update(fields)
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory)
-            return self.orkestra.validate({"tasks": [task]}, workspace / "task.json")
+            return self.orchestra.validate({"tasks": [task]}, workspace / "task.json")
 
     def test_parse_role_models_accepts_chief_and_computer_use_for_codex_and_antigravity(self):
         for assignments in (
@@ -877,7 +877,7 @@ class RoleAndTaskRules(LoadedProgram):
         ):
             with self.subTest(assignments=assignments):
                 self.assertEqual(
-                    self.orkestra.parse_role_models(json.dumps(assignments)),
+                    self.orchestra.parse_role_models(json.dumps(assignments)),
                     assignments,
                 )
 
@@ -886,7 +886,7 @@ class RoleAndTaskRules(LoadedProgram):
         for role in ("chief", "computer_use"):
             with self.subTest(role=role):
                 with self.assertRaises(ValueError):
-                    self.orkestra.parse_role_models(json.dumps({role: selection}))
+                    self.orchestra.parse_role_models(json.dumps({role: selection}))
 
     def test_validate_rejects_chief_task_role(self):
         with self.assertRaises(ValueError):

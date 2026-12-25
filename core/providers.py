@@ -155,8 +155,8 @@ def _invoke(
         with subprocess.Popen(
             args,
             cwd=cwd,
-            # Tells the /model hook and `orkestra` that this is not the user's own chat.
-            env={**os.environ, **(env or {}), "ORKESTRA_TASK": "1"},
+            # Tells the /model hook and `orchestra` that this is not the user's own chat.
+            env={**os.environ, **(env or {}), "ORCHESTRA_TASK": "1"},
             stdin=subprocess.DEVNULL if prompt is None else subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,

@@ -711,7 +711,7 @@ class ProviderBenchmarkAdapter:
                     cwd=temp_dir,
                     prompt=None,
                     # The /model hook must not take a benchmark call for the user's own chat.
-                    env={**os.environ, "ORKESTRA_TASK": "1"},
+                    env={**os.environ, "ORCHESTRA_TASK": "1"},
                     timeout_seconds=timeout,
                     grace_seconds=self._terminate_grace_seconds,
                     popen_factory=self._popen_factory,

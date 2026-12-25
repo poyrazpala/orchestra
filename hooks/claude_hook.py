@@ -2,7 +2,7 @@
 """Put the Chief in charge of a Claude Code chat, and pause Orchestra when the user picks a model with /model.
 
 Claude Code starts this file when a chat opens, before every message of the user and after a change
-of the model, once `orkestra hook install --host claude` has registered it. It reads a JSON
+of the model, once `orchestra hook install --host claude` has registered it. It reads a JSON
 description of the event from stdin and answers on stdout, where it can add a text for the model. An
 error must never hold up the user's work, so it ends in an empty answer.
 """
@@ -17,25 +17,25 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))  # Isolated Python looks for modules nowhere else.
 
-from hooks.agy_hook import agent_name, chat_folder, chief_rules, orkestra_home, roster, write_json
+from hooks.agy_hook import agent_name, chat_folder, chief_rules, orchestra_home, roster, write_json
 
 
 EVENTS = ("SessionStart", "UserPromptSubmit", "PostModelSwitch")
 STATE = "hook.json"
 TAIL = 1024 * 1024
-REPLACED = "Bu sohbetteki önceki Orkestra talimatlarının yerine artık şunlar geçerli.\n"
+REPLACED = "Bu sohbetteki önceki Orchestra talimatlarının yerine artık şunlar geçerli.\n"
 ENDED = (
-    "Orkestra bu sohbette artık açık değil. Önceki Orkestra rol atamaları geçerli değil: işi Chief'e, başka bir "
+    "Orchestra bu sohbette artık açık değil. Önceki Orchestra rol atamaları geçerli değil: işi Chief'e, başka bir "
     "sağlayıcıya veya başka bir modele devretme, seçili modelle kendin yap. Kullanıcı /orchestra yazana kadar böyle "
     "devam et."
 )
-PAUSED = "Orkestra duraklatıldı, çünkü /model ile tek bir model seçtin. Tekrar açmak için /orchestra yaz."
+PAUSED = "Orchestra duraklatıldı, çünkü /model ile tek bir model seçtin. Tekrar açmak için /orchestra yaz."
 WAIT = (
     "Komutu tek başına ve run_in_background true ile başlat, çünkü iş dakikalar sürebilir. Bash sandbox'ı açıksa "
     "sandbox dışında çalıştır (dangerouslyDisableSandbox true). Bitince bildirim gelir ve yanıt çıktı dosyasındadır. "
     "O zamana kadar dosyayı yoklama, sonucu tahmin etme ve aynı mesajı ikinci kez gönderme."
 )
-CHIEF = """Orkestra açık ve bu sohbetin Chief'i sensin: kullanıcıyla sen konuşursun, işi kıdemli mühendis gibi \
+CHIEF = """Orchestra açık ve bu sohbetin Chief'i sensin: kullanıcıyla sen konuşursun, işi kıdemli mühendis gibi \
 baştan sona sen yönetirsin. Alt ajanların aşağıda. Kullanıcı işin onlara verilmesini ve bu modelleri açıkça istedi.
 {agents}
 {rules}
@@ -43,7 +43,7 @@ baştan sona sen yönetirsin. Alt ajanların aşağıda. Kullanıcı işin onlar
   {wait} Dosya değiştirecek, komut veya test çalıştıracak ya da görsel üretecek işte --write, rolün önceki işiyle \
 ilgisi olmayan yeni işte --new ekle. Mesajda ' yerine ’ yaz. Yalnızca okuyan ajanlar aynı anda çalışabilir; --write \
 alan ajan çalışırken başka ajan başlatma ve dosyalara dokunma. Bu roller için Agent aracını kullanma."""
-MESSENGER = """Orkestra açık ve bu sohbetin Chief'i ayrı bir oturumda çalışıyor: {chief}. Sen yalnızca aracısın. \
+MESSENGER = """Orchestra açık ve bu sohbetin Chief'i ayrı bir oturumda çalışıyor: {chief}. Sen yalnızca aracısın. \
 Kullanıcının mesajı iletilmek üzere kaydedildi. Şu komut onu Chief'e iletir ve yanıtını yazar:
 {command} chief --host claude
 - Kullanıcının mesajını komuta yazma, komut onu kayıttan alır.
@@ -51,19 +51,19 @@ Kullanıcının mesajı iletilmek üzere kaydedildi. Şu komut onu Chief'e ileti
 - İstek dosya değişikliği, komut veya test gerektiriyorsa --write ekle. Chief bu sohbeti görmez: mesajda görsel ya da \
 ek varsa veya daha önce burada başka bir iş konuşulduysa gerekenleri --note 'açıklama' ile anlat.
 - Komutun yazdığı yanıtı kullanıcıya kelimesi kelimesine göster: özetleme, kısaltma, değiştirme, yorum ekleme. \
-[orkestra] ile başlayan durum satırlarını gösterme. Hata çıkarsa hatayı göster. İşi kendin yapma.
+[orchestra] ile başlayan durum satırlarını gösterme. Hata çıkarsa hatayı göster. İşi kendin yapma.
 - Kullanıcının sonraki her mesajında da böyle yap."""
 # The end of the command starts a turn of its own, in which a smaller model likes to sum the answer up.
 RELAY = (
-    "Bu, `orkestra chief` komutunun sonuysa yanıtın yalnızca çıktıdaki Chief yanıtının kelimesi kelimesine kopyası olsun: "
-    "özetleme, yeniden yazma, giriş veya yorum ekleme. Çıktı kesilmişse önce dosyanın tamamını oku. [orkestra] ile başlayan "
+    "Bu, `orchestra chief` komutunun sonuysa yanıtın yalnızca çıktıdaki Chief yanıtının kelimesi kelimesine kopyası olsun: "
+    "özetleme, yeniden yazma, giriş veya yorum ekleme. Çıktı kesilmişse önce dosyanın tamamını oku. [orchestra] ile başlayan "
     "durum satırlarını gösterme."
 )
 NEXT_MESSAGE = "Bu mesaj da kaydedildi. Chief'e ilet ve yanıtını olduğu gibi göster: {command} chief --host claude"
 
 
 def profile_path():
-    return orkestra_home() / "claude-orchestra.json"
+    return orchestra_home() / "claude-orchestra.json"
 
 
 def config_folder():
@@ -169,7 +169,7 @@ def chat_model(event, state):
 def lead(roles, event, state, folder, request=None):
     """Tell the chat once that it is the Chief, or have it pass every message on to the Chief's own session."""
     chief = roles.get("chief") or roles.get("chef")
-    command = shlex.quote(str(ROOT / "orkestra"))
+    command = shlex.quote(str(ROOT / "orchestra"))
     model = chat_model(event, state)
     here = not chief or (chief["provider"] == "claude" and (not model or same_model(chief["model"], model)))
     if here:
@@ -188,7 +188,7 @@ def lead(roles, event, state, folder, request=None):
 
 
 def answer(event):
-    if os.environ.get("ORKESTRA_TASK") or event.get("agent_id"):
+    if os.environ.get("ORCHESTRA_TASK") or event.get("agent_id"):
         return {}  # A task that Orchestra started, or a subagent.
     if os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk"):
         return {}  # `claude -p` and other programs expect the answer of the model that they asked.
