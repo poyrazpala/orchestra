@@ -4,7 +4,7 @@ Let one model lead and give the rest of the work to others. You talk to the **Ch
 
 ## Quick Start
 
-Clone the repository and run the commands below from the repository root (Python 3.10+ required):
+Clone the repository and run the commands below from the repository root (Python 3.10+ required, on Windows 3.12.4+; see [Windows](#windows) for the commands there):
 
 - **Codex** tasks use the `codex` CLI signed in with your ChatGPT account.
 - **Antigravity** tasks use the `agy` CLI signed in with your Antigravity account.
@@ -29,7 +29,7 @@ Clone the repository and run the commands below from the repository root (Python
 
 ## Native `/orchestra` Command in Codex
 
-Build the patched local Codex CLI to get a native `/orchestra` TUI panel. On macOS this requires Git, npm, `rustup`, Xcode Command Line Tools, and internet access. The updater checks the official Codex CLI `latest` release, builds it with the Orchestra patch, and installs the verified binary under `.orchestra/native/codex`. Next to it goes the official `codex-code-mode-host` of the same release, a download of about 20 MB without which newer models cannot run commands. Temporary upstream `source*` checkouts and Cargo `target/` build directories are removed automatically after the verified binary is installed (set `ORCHESTRA_KEEP_BUILD_CACHE=1` to keep them during local development).
+Build the patched local Codex CLI to get a native `/orchestra` TUI panel. On macOS this requires Git, npm, `rustup`, Xcode Command Line Tools, and internet access. The updater checks the official Codex CLI `latest` release, builds it with the Orchestra patch, and installs the verified binary under `.orchestra/native/codex`. Next to it goes the official `codex-code-mode-host` of the same release, a download of about 20 MB without which newer models cannot run commands. [Windows](#windows) needs other build tools. Temporary upstream `source*` checkouts and Cargo `target/` build directories are removed automatically after the verified binary is installed (set `ORCHESTRA_KEEP_BUILD_CACHE=1` to keep them during local development).
 
 ```sh
 ./orchestra update
@@ -233,6 +233,34 @@ codex() {
 
 Reload with `source ~/.zshrc`, then run `codex` or `orchestra` inside any repository and type `/orchestra`. Subprocesses spawned by Orchestra continue to use the `codex` executable resolved from `PATH`.
 
+### Windows
+
+Orchestra runs natively on Windows, without WSL. Clone it, for example to `$HOME\orchestra`, and add two functions to your PowerShell profile (`notepad $PROFILE`):
+
+```powershell
+function orchestra { python "$HOME\orchestra\orchestra" @args }
+function codex { orchestra codex @args }
+```
+
+Open a new terminal, then link the skills and register the hooks of the tools that you use. A junction needs no administrator rights:
+
+```powershell
+New-Item -ItemType Directory -Force "$HOME\.agents\skills", "$HOME\.claude\skills"
+Get-ChildItem "$HOME\orchestra\.agents\skills" | ForEach-Object {
+  New-Item -ItemType Junction -Path "$HOME\.agents\skills\$($_.Name)" -Target $_.FullName
+}
+New-Item -ItemType Junction -Path "$HOME\.claude\skills\orchestra" -Target "$HOME\orchestra\.agents\skills\orchestra"
+orchestra hook install --host antigravity
+orchestra hook install --host claude
+orchestra doctor
+```
+
+- `orchestra.cmd` in the root folder starts the same program from cmd.exe and from the Codex panel. Put the folder on `PATH` to use it, but send messages through PowerShell: cmd.exe takes a text with quotes, `%`, or line breaks apart.
+- `orchestra build` needs Git, `rustup`, and the *Desktop development with C++* workload of the Visual Studio Build Tools. It also fetches the two official programs of the Codex sandbox for Windows.
+- What a tool may do depends on its own sandbox. **Codex** has one on Windows and is the first choice for roles that write. The one of **Antigravity** needs a current Windows 11 (24H2 or later); without it Antigravity offers no `auto` mode, which roles that write use. **Claude Code** has none outside WSL2, so its roles can only read there. **OpenCode** has none on any system.
+- A message to Antigravity or OpenCode can have about 32,000 characters, the limit of Windows for one command. Put longer texts into a file.
+- Stopping a command ends every program that its agents have started, also when Orchestra itself is killed.
+
 ### Upgrading From the Old Name
 
 The commands used to be `orkestra` and `codex-orchestra`, and the data was in `~/.orkestra`. To keep your roles and sessions:
@@ -265,7 +293,9 @@ python3 -m tests.run security launcher   # only files whose name contains a word
 ./orchestra test                         # Rust tests of the /orchestra panel
 ```
 
-The Python tests need no packages and use fake providers. They run with a temporary home folder, and a guard fails every test that reaches your settings, a real CLI, another running program, or the internet. `python3 -m tests.run --coverage` also measures line coverage after `pip install -r requirements-dev.txt`. The Rust tests build the patched Codex sources in `.orchestra/native`, which takes a while and needs about 20 GB of free disk space until the next `orchestra build` removes them.
+The Python tests need no packages, use fake providers, and run on macOS, Linux, and Windows. They run with a temporary home folder, and a guard fails every test that reaches your settings, a real CLI, another running program, or the internet. `python3 -m tests.run --coverage` also measures line coverage after `pip install -r requirements-dev.txt`. The Rust tests build the patched Codex sources in `.orchestra/native`, which takes a while and needs about 20 GB of free disk space until the next `orchestra build` removes them.
+
+Every push runs the Python tests on Windows, Linux, and macOS with GitHub Actions (`.github/workflows/tests.yml`). A push that changes the panel also builds it for Windows and runs its tests there. A failure shows its output on the page of the run.
 
 ## License
 
