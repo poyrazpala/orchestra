@@ -256,7 +256,7 @@ orchestra doctor
 ```
 
 - `orchestra.cmd` in the root folder starts the same program from cmd.exe and from the Codex panel. Put the folder on `PATH` to use it, but send messages through PowerShell: cmd.exe takes a text with quotes, `%`, or line breaks apart.
-- `orchestra build` needs Git, `rustup`, and the *Desktop development with C++* workload of the Visual Studio Build Tools. It also fetches the two official programs of the Codex sandbox for Windows.
+- `orchestra build` needs Git, `rustup`, and the *Desktop development with C++* workload of the Visual Studio Build Tools. It also fetches the two official programs of the Codex sandbox for Windows. Keep about 40 GB of disk space free; the build deletes its files at the end. On a GitHub machine it took 85 minutes.
 - What a tool may do depends on its own sandbox. **Codex** has one on Windows and is the first choice for roles that write. The one of **Antigravity** needs a current Windows 11 (24H2 or later); without it Antigravity offers no `auto` mode, which roles that write use. **Claude Code** has none outside WSL2, so its roles can only read there. **OpenCode** has none on any system.
 - A message to Antigravity or OpenCode can have about 32,000 characters, the limit of Windows for one command. Put longer texts into a file.
 - Stopping a command ends every program that its agents have started, also when Orchestra itself is killed.
