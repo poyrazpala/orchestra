@@ -35,7 +35,7 @@ class HookCase(unittest.TestCase):
         self.settings.parent.mkdir(parents=True)
         self.profile = self.home / ".orchestra" / "agy-orchestra.json"
         self.transcript = self.home / "transcript_full.jsonl"
-        self.env = {**os.environ, "HOME": str(self.home)}
+        self.env = {**os.environ, **tests.home(self.home)}
         self.env.pop("ORCHESTRA_HOME")
         self.choose("Gemini 4 Neon (High)")
 
@@ -243,7 +243,8 @@ class ChiefInTheChat(HookCase):
         self.chief("codex", "gpt-x")
         self.call(message("gizli"))
         folder = self.home / ".orchestra" / "chats" / "antigravity" / "c"
-        self.assertEqual(folder.stat().st_mode & 0o077, 0)
+        if not tests.WINDOWS:  # There the home folder is private as a whole.
+            self.assertEqual(folder.stat().st_mode & 0o077, 0)
         self.assertEqual(self.call(message("Merhaba"), conversationId="../../x", rootConversationId="../../x"), {})
         self.assertEqual(list((self.home / ".orchestra" / "chats").glob("**/*.jsonl")), [folder / "messages.jsonl"])
 
@@ -303,8 +304,9 @@ class NeverInTheWay(HookCase):
 
     def test_profile_that_cannot_be_written_does_not_claim_a_pause(self):
         self.activate()
-        self.profile.parent.chmod(0o500)
-        self.addCleanup(self.profile.parent.chmod, 0o700)
+        locked = self.profile if tests.WINDOWS else self.profile.parent
+        locked.chmod(0o500)
+        self.addCleanup(locked.chmod, 0o700)
         self.assertEqual(self.call(message("Devam", ("A", "B"))), {})
 
 
@@ -371,7 +373,7 @@ class Registration(HookCase):
         self.assertEqual(list(json.loads(self.hooks.read_text())), ["orchestra-model-pause"])
 
     def test_registered_command_works_from_any_folder_and_an_unusual_path(self):
-        copy = self.home / "it's a \"copy\" $HOME"
+        copy = self.home / ("it's a copy & %PATH%" if tests.WINDOWS else "it's a \"copy\" $HOME")
         copy.mkdir()
         shutil.copy2(ROOT / "orchestra", copy / "orchestra")
         for name in ("core", "hooks", "native"):
@@ -385,7 +387,7 @@ class Registration(HookCase):
         command = json.loads(self.hooks.read_text())["orchestra-model-pause"]["PreInvocation"][0]["command"]
         self.transcript.write_text(json.dumps(message("Devam", ("A", "B"))) + "\n")
         event = {"invocationNum": 0, "transcriptPath": str(self.transcript)}
-        result = subprocess.run(["sh", "-c", command], cwd=self.hooks.parent, env=self.env, text=True,
+        result = subprocess.run(command, shell=True, cwd=self.hooks.parent, env=self.env, text=True,
                                 input=json.dumps(event), capture_output=True, timeout=20)
         self.assertEqual((result.returncode, result.stderr), (0, ""))
         self.assertPaused(json.loads(result.stdout))

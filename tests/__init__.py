@@ -7,22 +7,32 @@ temporary home and puts stand-ins for the real tools on PATH, also for child
 processes. An audit hook stops whatever still gets through in this process.
 """
 import atexit
+import functools
+import io
 import ipaddress
 import os
-import pwd
+import re
 import shutil
+import subprocess
 import sys
 import tempfile
+import zipfile
 from pathlib import Path
+
+try:
+    import pwd
+except ImportError:  # Windows
+    pwd = None
 
 ROOT = Path(__file__).resolve().parents[1]
 # HOME may already point to the temporary home of a parent test process.
-REAL_HOME = Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()
+REAL_HOME = Path(pwd.getpwuid(os.getuid()).pw_dir if pwd else os.environ.get("TESTS_REAL_HOME") or Path.home()).resolve()
+WINDOWS = os.name == "nt"
 LIVE_DIRS = (ROOT / ".orchestra", REAL_HOME / ".orchestra", REAL_HOME / ".codex", REAL_HOME / ".gemini",
              REAL_HOME / ".claude", REAL_HOME / ".config" / "opencode", REAL_HOME / ".local" / "share" / "opencode")
 LIVE_TOOLS = ("codex", "agy", "opencode", "claude", "npm", "npx", "cargo", "rustup")
 # A trailing separator keeps `.codex-old` from counting as `.codex`; a live folder can be a link.
-_LIVE_PREFIXES = tuple({f"{path}{os.sep}" for live in LIVE_DIRS for path in (live, live.resolve())})
+_LIVE_PREFIXES = tuple({os.path.normcase(f"{path}{os.sep}") for live in LIVE_DIRS for path in (live, live.resolve())})
 REMOTE_GIT = {"clone", "fetch", "pull", "push", "ls-remote"}
 VIOLATIONS = []
 
@@ -34,13 +44,55 @@ HOME = SANDBOX / "home"
 CHILD_VIOLATIONS = SANDBOX / "violations"
 (SANDBOX / "bin").mkdir()
 HOME.mkdir()
+(SANDBOX / "file").touch()
+UNWRITABLE = str(SANDBOX / "file" / "x")  # Nobody can make a folder inside a file.
+
+
+@functools.cache
+def _windows_launcher():
+    """The small program from pip that starts the Python code behind it. Windows starts only an .exe by its name."""
+    from pip._vendor import distlib
+    return (Path(distlib.__file__).parent / "t64.exe").read_bytes()
+
+
+def program(path, source):
+    """Write a program in Python that can be started by its name, and return its path."""
+    if not WINDOWS:
+        path.write_text(f"#!{sys.executable}\n{source}", encoding="utf-8")
+        path.chmod(0o755)
+        return path
+    path = path.with_name(f"{path.name}.exe")
+    code = io.BytesIO()
+    with zipfile.ZipFile(code, "w") as archive:
+        archive.writestr("__main__.py", source)
+    path.write_bytes(_windows_launcher() + f'#!"{sys.executable}"\r\n'.encode() + code.getvalue())
+    return path
+
+
+def home(folder):
+    """The variables that make a folder the home of a program."""
+    return {"HOME": str(folder), "USERPROFILE": str(folder)}
+
+
+def is_running(pid):
+    if WINDOWS:
+        listing = subprocess.run(["tasklist", "/NH", "/FI", f"PID eq {pid}"], capture_output=True, text=True).stdout
+        return str(pid) in listing.split()
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
 for _tool in LIVE_TOOLS:
-    _stand_in = SANDBOX / "bin" / _tool
-    _stand_in.write_text(f"#!/bin/sh\necho 'real {_tool} started from a test' >> '{CHILD_VIOLATIONS}'\n"
-                         f"echo 'tests: {_tool} is blocked' >&2\nexit 97\n")
-    _stand_in.chmod(0o755)
+    program(SANDBOX / "bin" / _tool, f"""import sys
+with open({str(CHILD_VIOLATIONS)!r}, "a") as log:
+    print("real {_tool} started from a test", file=log)
+sys.exit("tests: {_tool} is blocked")
+""")
 os.environ.update({
-    "HOME": str(HOME), "ORCHESTRA_HOME": str(HOME / ".orchestra"), "CODEX_HOME": str(HOME / ".codex"),
+    **home(HOME), "TESTS_REAL_HOME": str(REAL_HOME), "ORCHESTRA_HOME": str(HOME / ".orchestra"), "CODEX_HOME": str(HOME / ".codex"),
     "PATH": f"{SANDBOX / 'bin'}{os.pathsep}{os.environ.get('PATH', os.defpath)}",
     "PYTHONDONTWRITEBYTECODE": "1",
 })
@@ -65,13 +117,13 @@ def _refuse(message):
 def _is_live(path, folder=None):
     if not isinstance(path, (str, bytes, os.PathLike)) or folder not in (None, -1):
         return False  # An open file or folder was checked when it was opened.
-    return f"{os.path.realpath(os.fsdecode(path))}{os.sep}".startswith(_LIVE_PREFIXES)
+    return os.path.normcase(f"{os.path.realpath(os.fsdecode(path))}{os.sep}").startswith(_LIVE_PREFIXES)
 
 
-def _is_real_tool(program, environment):
+def _is_real_tool(name, environment):
     search = (environment or os.environ).get("PATH")
-    path = shutil.which(os.fsdecode(program), path=search) or os.fsdecode(program)
-    if Path(path).name not in LIVE_TOOLS:
+    path = shutil.which(os.fsdecode(name), path=search) or os.fsdecode(name)
+    if Path(path).stem not in LIVE_TOOLS:
         return False
     # Fakes written by a test live in a temporary folder.
     temporary = Path(tempfile.gettempdir()).resolve()
@@ -80,6 +132,8 @@ def _is_real_tool(program, environment):
 
 def _is_foreign(pid):
     """Is this a running program from outside this terminal session? Fake processes have made-up ids."""
+    if WINDOWS:
+        return True  # Nothing here uses such ids there.
     try:
         return os.getsid(pid) != os.getsid(0)
     except OSError:
@@ -116,10 +170,12 @@ def _guard(event, args):
             if _is_live(args[path], None if folder is None else args[folder]):
                 _refuse(f"live file used: {os.fsdecode(args[path])}")
     elif event in ("subprocess.Popen", "os.exec", "os.posix_spawn"):
-        command = args[1] if isinstance(args[1], (list, tuple)) else [args[1]]
-        if _is_real_tool(args[0], args[-1]):
-            _refuse(f"real tool started: {os.fsdecode(args[0])}")
-        if Path(os.fsdecode(args[0])).name == "git" and REMOTE_GIT & {str(part) for part in command}:
+        # Windows passes one line on, and the name of the program is its first word.
+        command = args[1] if isinstance(args[1], (list, tuple)) else args[1].split()
+        started = args[0] or re.match(r'"([^"]*)"|(\S*)', args[1]).expand(r"\1\2")
+        if _is_real_tool(started, args[-1]):
+            _refuse(f"real tool started: {os.fsdecode(started)}")
+        if Path(os.fsdecode(started)).stem == "git" and REMOTE_GIT & {str(part) for part in command}:
             _refuse("git used the network")
     elif event in ("os.kill", "os.killpg") and args[1] and _is_foreign(args[0]):
         _refuse(f"signal to a program that the tests did not start: {args[0]}")

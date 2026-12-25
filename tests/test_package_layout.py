@@ -37,9 +37,13 @@ class PackageLayout(unittest.TestCase):
             for name in PROGRAMS:
                 link = folder / Path(name).name
                 link.symlink_to(ROOT / name)
-                for program in (ROOT / name, link):
-                    with self.subTest(program=program):
-                        result = subprocess.run([program, "--help"], cwd=folder, capture_output=True, text=True, timeout=30)
+                # Windows starts Python for them, or the .cmd file.
+                commands = [[sys.executable, ROOT / name], [sys.executable, link]] if tests.WINDOWS else [[ROOT / name], [link]]
+                if tests.WINDOWS and name == "orchestra":
+                    commands.append([ROOT / "orchestra.cmd", "usage"])
+                for command in commands:
+                    with self.subTest(command=command):
+                        result = subprocess.run([*command, "--help"], cwd=folder, capture_output=True, text=True, timeout=30)
                         self.assertEqual(result.returncode, 0, result.stderr)
                         self.assertTrue(result.stdout.strip())
 

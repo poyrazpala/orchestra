@@ -29,7 +29,8 @@ def discover(words):
 
 
 def command(path, coverage):
-    prefix = [sys.executable, "-m"]
+    # UTF-8 only for the tests themselves. The programs under test have to cope with the code page of Windows.
+    prefix = [sys.executable, "-X", "utf8", "-m"]
     if coverage:
         prefix += ["coverage", "run", "--parallel-mode", f"--source={ROOT}", "--omit=*/tests/*,*/.orchestra/*", "-m"]
     return prefix + ["unittest", "tests." + path.stem]
@@ -45,7 +46,7 @@ def summarize(code, output):
 def run(path, coverage, timeout, environment):
     started = time.monotonic()
     try:
-        done = subprocess.run(command(path, coverage), cwd=ROOT, env=environment, text=True, timeout=timeout,
+        done = subprocess.run(command(path, coverage), cwd=ROOT, env=environment, timeout=timeout, encoding="utf-8", errors="replace",
                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         code, output = done.returncode, done.stdout
     except subprocess.TimeoutExpired as exc:
@@ -85,4 +86,5 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
     raise SystemExit(main())

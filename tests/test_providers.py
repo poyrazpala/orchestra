@@ -33,15 +33,18 @@ class ProviderCase(unittest.TestCase):
 class RunawayTasks(ProviderCase):
     def wrapper(self, body):
         # The codex command is a wrapper too: the real program is its child.
-        script = self.folder / "tool"
-        script.write_text(f"#!/bin/sh\n{body}\n")
-        script.chmod(0o755)
-        return [str(script)]
+        return [str(tests.program(self.folder / "tool", "import os, signal, subprocess, sys, time\n" + body))]
+
+    @staticmethod
+    def child(late, seconds, first=""):
+        """Code that starts a program which writes a file after some time."""
+        code = f"import os, time; {first}time.sleep({seconds}); open({str(late)!r}, 'a').close()"
+        return f"subprocess.Popen([sys.executable, '-S', '-c', {code!r}])"
 
     def test_timeout_also_stops_the_programs_a_tool_started(self):
         late = self.folder / "late"
         # A busy computer may need half a second only to start the tool.
-        command = self.wrapper(f"/bin/sh -c 'sleep 4; echo x > \"{late}\"' &\nwait")
+        command = self.wrapper(self.child(late, 4) + ".wait()")
         started = time.monotonic()
         with self.assertRaisesRegex(RuntimeError, "saniye içinde yanıt vermedi"):
             providers._invoke(command, timeout=1.5)
@@ -51,7 +54,7 @@ class RunawayTasks(ProviderCase):
 
     def test_timeout_reaches_programs_that_the_tool_starts_at_that_moment(self):
         late = self.folder / "late"
-        command = self.wrapper(f"while :; do /bin/sh -c 'sleep 2; echo x >> \"{late}\"' & sleep 0.01; done")
+        command = self.wrapper(f"while True:\n    {self.child(late, 2)}\n    time.sleep(0.05)")
         with self.assertRaises(RuntimeError):
             providers._invoke(command, timeout=1)
         late.unlink(missing_ok=True)
@@ -61,23 +64,28 @@ class RunawayTasks(ProviderCase):
     def test_timeout_reaches_children_that_moved_to_their_own_process_group(self):
         # `opencode run --standalone` starts its server this way.
         late = self.folder / "late"
-        child = f"import os, time; os.setpgid(0, 0); time.sleep(1.5); open({str(late)!r}, 'w').close()"
-        command = self.wrapper(f'python3 -c "{child}" &\nwait')
+        command = self.wrapper(self.child(late, 1.5, "" if tests.WINDOWS else "os.setpgid(0, 0); ") + ".wait()")
         with self.assertRaises(RuntimeError):
             providers._invoke(command, timeout=0.7)
         time.sleep(1.5)
         self.assertFalse(late.exists(), "a timed-out task kept working")
 
     def test_tool_that_ignores_the_first_signal_is_killed(self):
-        command = self.wrapper("trap '' TERM\nwhile :; do sleep 0.1; done")
+        command = self.wrapper("signal.signal(signal.SIGTERM, signal.SIG_IGN)\ntime.sleep(60)")
         started = time.monotonic()
         with self.assertRaises(RuntimeError):
             providers._invoke(command, timeout=0.5)
         self.assertLess(time.monotonic() - started, 5)
 
     def test_finished_tool_returns_its_output_and_input_reaches_it(self):
-        result = providers._invoke(self.wrapper("cat; echo err >&2; exit 3"), prompt="şöyle", timeout=5)
-        self.assertEqual((result.returncode, result.stdout, result.stderr), (3, "şöyle", "err\n"))
+        echo = "sys.stdout.buffer.write(sys.stdin.buffer.read()); sys.stderr.write('err'); sys.exit(3)"
+        result = providers._invoke(self.wrapper(echo), prompt="şöyle", timeout=5)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (3, "şöyle", "err"))
+
+    def test_arguments_arrive_as_they_are(self):
+        words = ['say "hi" & more', "line\nbreak", "%PATH%", "a\\", "", "ş ’"]
+        result = providers._invoke([*self.wrapper("sys.stdout.buffer.write(repr(sys.argv[1:]).encode())"), *words], timeout=5)
+        self.assertEqual(result.stdout, repr(words))
 
     def test_missing_program_is_reported(self):
         with self.assertRaisesRegex(RuntimeError, "başlatılamadı"):
@@ -232,11 +240,13 @@ class OpenSessions(ProviderCase):
                             ("agy", '{"event":"init","session_id":"no","conversation_id":"id-1"}'),
                             ("opencode", '{"type":"text","sessionID":"id-1","part":{}}'),
                             ("claude", '{"type":"system","subtype":"init","session_id":"id-1"}')):
-            for end in ("exit 1", "true", "sleep 9")[:3 if "thread_id" in event else 2]:
+            for end in ("sys.exit(1)", "", "time.sleep(9)")[:3 if "thread_id" in event else 2]:
                 with self.subTest(event=event, end=end):
-                    tool = self.folder / name
-                    tool.write_text(f"""#!/bin/sh\necho '{event}'\necho 'text "thread_id": "other"'\n{end}\n""")
-                    tool.chmod(0o755)
+                    tool = tests.program(self.folder / name, f"""import sys, time
+print({event!r})
+print('text "thread_id": "other"', flush=True)
+{end}
+""")
                     session = providers.Session()
                     try:
                         providers._invoke([str(tool)], timeout=3, session=session)
@@ -245,9 +255,7 @@ class OpenSessions(ProviderCase):
                     self.assertEqual(session.id, "id-1")
 
     def test_every_tool_knows_that_orchestra_started_it(self):
-        tool = self.folder / "tool"
-        tool.write_text('#!/bin/sh\nprintf "%s %s %s" "$ORCHESTRA_TASK" "$EXTRA" "$HOME"\n')
-        tool.chmod(0o755)
+        tool = tests.program(self.folder / "tool", "import os; print(*map(os.environ.get, ('ORCHESTRA_TASK', 'EXTRA', 'HOME')), end='')")
         self.assertEqual(providers._invoke([str(tool)], env={"EXTRA": "x"}).stdout, f"1 x {os.environ['HOME']}")
 
     def test_codex_resumes_with_the_current_model_effort_and_permission(self):

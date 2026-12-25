@@ -17,17 +17,16 @@ from unittest.mock import patch
 
 
 CLI = Path(__file__).resolve().parents[1] / "orchestra"
-FAKE = '''#!/usr/bin/env python3
-import json, os, pathlib, sys
+FAKE = '''import json, os, pathlib, sys
 args = sys.argv[1:]
 if args == ["models"]:
-    if pathlib.Path(sys.argv[0]).name == "opencode":
+    if pathlib.Path(sys.argv[0]).stem == "opencode":
         print(os.environ.get("TEST_OPENCODE_CATALOG", "opencode/big-pickle\\nopencode/mimo-v2.6-flash-free"))
     else:
         print(os.environ.get("TEST_AGY_CATALOG", "Gemini (gemini-test)"))
     sys.exit(0)
 model = args[args.index("--model") + 1]
-if pathlib.Path(sys.argv[0]).name == "codex":
+if pathlib.Path(sys.argv[0]).stem == "codex":
     prompt = sys.stdin.read()
     if "hazir_gorevler" in prompt:
         pathlib.Path("planner-prompt").write_text(prompt)
@@ -53,7 +52,7 @@ if pathlib.Path(sys.argv[0]).name == "codex":
     else:
         output = model + " cevap"
     pathlib.Path(args[args.index("--output-last-message") + 1]).write_text(output)
-elif pathlib.Path(sys.argv[0]).name == "opencode":
+elif pathlib.Path(sys.argv[0]).stem == "opencode":
     assert args[0] == "run" and "--format" in args and args[args.index("--format") + 1] == "json"
     assert "--archived" in args
     prompt = args[args.index("--") + 1]
@@ -100,9 +99,7 @@ class TerminalCase(unittest.TestCase):
             PYTHONDONTWRITEBYTECODE="1",
         )
         for name in ("codex", "agy", "opencode"):
-            executable = self.workspace / name
-            executable.write_text(FAKE)
-            executable.chmod(0o755)
+            tests.program(self.workspace / name, FAKE)
         (self.workspace / "allowed.txt").write_text("authorized")
         (self.workspace / "private.txt").write_text("private")
 
@@ -750,11 +747,11 @@ class OldChefName(TerminalCase):
 class Cancelled(TerminalCase):
     """An agent that outlives a cancelled run would go on editing files."""
 
-    STUBBORN = '''#!/usr/bin/env python3
-import os, pathlib, signal, time
-for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-    signal.signal(number, signal.SIG_IGN)
-os.setpgid(0, 0)
+    STUBBORN = '''import os, pathlib, signal, time
+for name in {"SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"} & set(signal.Signals.__members__):
+    signal.signal(signal.Signals[name], signal.SIG_IGN)
+if os.name != "nt":
+    os.setpgid(0, 0)
 pathlib.Path(os.environ["TEST_MARK"]).write_text(str(os.getpid()))
 time.sleep(12)
 '''
@@ -771,6 +768,8 @@ time.sleep(12)
         process = subprocess.Popen(
             [*prefix, sys.executable, str(CLI), "run", str(self.plan)], cwd=self.workspace, text=True,
             env={**self.env, "TEST_MARK": str(mark)}, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            # Windows sends the signal to a whole group.
+            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if tests.WINDOWS else 0,
         )
         self.addCleanup(process.communicate)
         self.addCleanup(process.kill)
@@ -780,24 +779,35 @@ time.sleep(12)
         return process, int(mark.read_text())
 
     def test_ctrl_c_kill_and_a_closed_terminal_stop_the_agent(self):
-        (self.workspace / "codex").write_text(self.STUBBORN)
+        tests.program(self.workspace / "codex", self.STUBBORN)
         self.save([{"id": "a", "provider": "codex", "model": "m", "prompt": "p"},
                    {"id": "b", "provider": "codex", "model": "m", "prompt": "p", "depends_on": ["a"]}])
-        numbers = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+        numbers = (signal.CTRL_BREAK_EVENT,) if tests.WINDOWS else (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
         runs = [(number, *self.start(number.name)) for number in numbers]
         for number, process, _ in runs:
             process.send_signal(number)
         for number, process, agent in runs:
             with self.subTest(signal=number.name):
                 self.assertEqual(process.wait(timeout=9), 130)
-                with self.assertRaises(ProcessLookupError):
-                    os.kill(agent, 0)
+                self.assertFalse(tests.is_running(agent))
         summaries = [json.loads(path.read_text())["tasks"] for path in self.workspace.glob(".orchestra/runs/*/summary.json")]
         self.assertEqual([[task["status"] for task in tasks.values()] for tasks in summaries],
                          [["interrupted", "interrupted"]] * len(numbers))
 
+    def test_agent_does_not_outlive_a_run_that_was_killed(self):
+        if not tests.WINDOWS:
+            self.skipTest("No program can react to SIGKILL here, and nothing ties the agent to it.")
+        tests.program(self.workspace / "codex", self.STUBBORN)
+        self.save([{"id": "a", "provider": "codex", "model": "m", "prompt": "p"}])
+        process, agent = self.start("killed")
+        process.kill()
+        process.wait(timeout=9)
+        time.sleep(0.5)
+        self.assertFalse(tests.is_running(agent))
+
+    @unittest.skipIf(tests.WINDOWS, "Windows has no nohup")
     def test_run_started_with_nohup_survives_a_closed_terminal(self):
-        (self.workspace / "codex").write_text(self.STUBBORN.replace("time.sleep(12)", '''time.sleep(1)
+        tests.program(self.workspace / "codex", self.STUBBORN.replace("time.sleep(12)", '''time.sleep(1)
 import sys
 pathlib.Path(sys.argv[sys.argv.index("--output-last-message") + 1]).write_text("ok")'''))
         self.save([{"id": "a", "provider": "codex", "model": "m", "prompt": "p"}])

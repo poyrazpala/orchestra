@@ -27,7 +27,7 @@ class HookCase(unittest.TestCase):
         self.transcript = self.home / "transcript.jsonl"
         self.profile = self.home / ".orchestra" / "claude-orchestra.json"
         self.chat = self.home / ".orchestra" / "chats" / "claude" / "chat-1"
-        self.env = {**os.environ, "HOME": str(self.home), "CLAUDE_CODE_ENTRYPOINT": "cli"}
+        self.env = {**os.environ, **tests.home(self.home), "CLAUDE_CODE_ENTRYPOINT": "cli"}
         self.env.pop("ORCHESTRA_HOME")
 
     def orchestra(self, *args, code=0):
@@ -238,7 +238,7 @@ class Registration(HookCase):
                     self.assertEqual(self.settings.read_text(), content)
 
     def test_registered_command_works_from_any_folder_and_never_blocks_a_message(self):
-        copy = self.home / "it's a \"copy\" $HOME"
+        copy = self.home / ("it's a copy & %PATH%" if tests.WINDOWS else "it's a \"copy\" $HOME")
         for name in ("core", "hooks", "native"):
             shutil.copytree(ROOT / name, copy / name)
         shutil.copy2(ROOT / "orchestra", copy / "orchestra")
@@ -247,11 +247,13 @@ class Registration(HookCase):
                        capture_output=True, timeout=20)
         # A module with a standard name in the current folder must not be loaded.
         (self.settings.parent / "json.py").write_text("raise SystemExit('planted module was loaded')")
-        command = self.installed()["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"]
+        hook = self.installed()["hooks"]["UserPromptSubmit"][0]["hooks"][0]
+        # With `args` Claude Code starts the program itself, else a shell does.
+        command = [hook["command"], *hook["args"]] if "args" in hook else ["sh", "-c", hook["command"]]
         event = {"session_id": "chat-1", "transcript_path": "", "hook_event_name": "UserPromptSubmit", "prompt": "Merhaba"}
 
         def start():
-            return subprocess.run(["sh", "-c", command], cwd=self.settings.parent, env=self.env, text=True,
+            return subprocess.run(command, cwd=self.settings.parent, env=self.env, text=True,
                                   input=json.dumps(event), capture_output=True, timeout=20)
 
         result = start()

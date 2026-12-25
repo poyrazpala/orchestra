@@ -26,7 +26,7 @@ def published(folder=ROOT):
             yield path
 
 
-FILES = {str(path.relative_to(ROOT)): path for path in published()}
+FILES = {path.relative_to(ROOT).as_posix(): path for path in published()}
 TEXTS = {name: path.read_text(encoding="utf-8") for name, path in FILES.items()}
 PRODUCT = {name: text for name, text in TEXTS.items() if not name.startswith("tests/")}
 CODE = {name: ast.parse(text) for name, text in PRODUCT.items()
@@ -63,6 +63,8 @@ class SourceRules(unittest.TestCase):
             ("core/panel.py", "os.execv"), ("core/panel.py", "subprocess.Popen"),
             ("core/panel.py", "subprocess.check_output"), ("core/panel.py", "subprocess.run"),
             ("core/providers.py", "subprocess.Popen"), ("core/providers.py", "subprocess.run"), ("core/providers.py", "os.kill"),
+            ("core/system.py", "subprocess.Popen"), ("core/system.py", "subprocess.run"), ("core/system.py", "os.kill"),
+            ("core/system.py", "os.execv"),
             ("benchmark/orchestra_benchmark_providers.py", "subprocess.Popen"),
             ("benchmark/orchestra_benchmark_providers.py", "os.killpg"),
             # Reads a field whose name is written next to it.
@@ -82,7 +84,8 @@ class SourceRules(unittest.TestCase):
                 modules = ([alias.name for alias in node.names] if isinstance(node, ast.Import)
                            else [node.module] if isinstance(node, ast.ImportFrom) and not node.level else [])
                 found |= {(name, module) for module in modules if module.split(".")[0] not in allowed}
-        self.assertEqual(found, set())
+        # The job objects of Windows.
+        self.assertEqual(found, {("core/system.py", "ctypes")})
 
     def test_no_command_passes_through_a_shell(self):
         for name, tree in CODE.items():
@@ -132,7 +135,7 @@ class PublishedFiles(unittest.TestCase):
         self.assertEqual({name for name, path in FILES.items() if os.access(path, os.X_OK)}, {
             "orchestra", "benchmark/orchestra-benchmark", "benchmark/orchestra-matrix",
             ".agents/skills/antigravity-delegation/scripts/delegate.sh",
-        })
+        } if not tests.WINDOWS else set(FILES))  # Windows does not know such a mark.
 
 
 class Isolation(unittest.TestCase):

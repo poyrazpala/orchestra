@@ -233,10 +233,8 @@ class Evidence(ChatCase):
 
     def test_project_cannot_start_a_program_through_the_check(self):
         mark = self.folder / "started"
-        hook = self.folder / "hook"
-        hook.write_text(f"#!/bin/sh\ntouch '{mark}'\n")
-        hook.chmod(0o755)
-        self.git("config", "core.fsmonitor", str(hook))
+        hook = tests.program(self.folder / "hook", f"open({str(mark)!r}, 'w').close()")
+        self.git("config", "core.fsmonitor", hook.as_posix())
         self.work(lambda: None)
         self.assertFalse(mark.exists())
 
@@ -350,10 +348,9 @@ class ChiefElsewhere(ChatCase):
         self.assertEqual(third, "Three")
 
 
-FAKE = '''#!/usr/bin/env python3
-import json, os, sys, time
+FAKE = '''import json, os, sys, time
 from pathlib import Path
-tool, args = Path(sys.argv[0]).name, sys.argv[1:]
+tool, args = Path(sys.argv[0]).stem, sys.argv[1:]
 value = lambda name: args[args.index(name) + 1] if name in args else None
 prompt = sys.stdin.read() if tool in ("codex", "claude") and args[-1] != "/usage" else args[-1]
 old = {"codex": "resume", "agy": "--conversation", "opencode": "--session", "claude": "--resume"}[tool]
@@ -398,9 +395,7 @@ class CommandLine(unittest.TestCase):
         for folder in (self.home, self.codex_home, self.folder / "bin", self.folder / "project"):
             folder.mkdir()
         for tool in ("codex", "agy", "opencode", "claude"):
-            program = self.folder / "bin" / tool
-            program.write_text(FAKE)
-            program.chmod(0o755)
+            tests.program(self.folder / "bin" / tool, FAKE)
         self.env = dict(os.environ)
         self.env.update(ORCHESTRA_HOME=str(self.home), CODEX_HOME=str(self.codex_home), CODEX_THREAD_ID="chat-1",
                         PATH=f"{self.folder / 'bin'}{os.pathsep}{os.environ['PATH']}")
@@ -457,7 +452,7 @@ class CommandLine(unittest.TestCase):
             ("Alt ajan başka ajan", {"ORCHESTRA_TASK": "1"}, ()), ("sandbox dışında", {"CODEX_SANDBOX": "seatbelt"}, ()),
             ("sohbetinin içinden", {"CODEX_THREAD_ID": ""}, ()), ("--host", both, ()),
             ("kapalı veya duraklatılmış", both, ("--host", "antigravity")), ("geçersiz", {"CODEX_THREAD_ID": "../x"}, ()),
-            ("sandbox dışında", {"ORCHESTRA_HOME": "/dev/null/x"}, ()),
+            ("sandbox dışında", {"ORCHESTRA_HOME": tests.UNWRITABLE}, ()),
         ):
             with self.subTest(message=message, env=env):
                 self.assertIn(message, self.orchestra("agent", "testing", "hi", *args, code=2, **env))
@@ -516,9 +511,11 @@ class CommandLine(unittest.TestCase):
                     time.sleep(0.05)
                 self.assertIsNone(process.poll())
                 stop()
-                self.assertEqual(process.wait(timeout=8), 130)
-                with self.assertRaises(ProcessLookupError):
-                    os.kill(int(mark.read_text()), 0)
+                killed = tests.WINDOWS and name == "command"  # It gets no chance to end by itself there.
+                self.assertEqual(process.wait(timeout=8), 1 if killed else 130)
+                self.assertFalse(tests.is_running(int(mark.read_text())))
+                if killed:
+                    continue
                 # The agent's session survives, so the work can go on in it.
                 saved = json.loads((chat / "testing.json").read_text())
                 self.assertEqual(saved["session"], self.log()[-1]["session"])
