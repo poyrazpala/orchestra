@@ -13,7 +13,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from core import agents
+from core import agents, system
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -228,7 +228,7 @@ class Evidence(ChatCase):
     def test_read_only_work_the_chief_and_other_folders_get_no_line(self):
         self.assertEqual(self.work(lambda: None, write=False), "Done")
         self.assertEqual(self.work(lambda: None, role="chief"), "Done")
-        shutil.rmtree(self.workspace / ".git")
+        system.delete_folder(self.workspace / ".git")
         self.assertEqual(self.work(lambda: None), "Done")
 
     def test_project_cannot_start_a_program_through_the_check(self):
@@ -422,11 +422,18 @@ class CommandLine(unittest.TestCase):
         for role, tool in (("testing", "codex"), ("research", "agy"), ("execution", "opencode"), ("debugging", "claude")):
             with self.subTest(role=role):
                 self.assertEqual(self.orchestra("agent", role, "It's ’first’"), f"{tool} answer\n")
-                self.assertEqual(self.orchestra("agent", role, "--write", "second"), f"{tool} answer\n")
+                # Claude Code has no sandbox on Windows, so its roles only read there.
+                write = () if tests.WINDOWS and tool == "claude" else ("--write",)
+                self.assertEqual(self.orchestra("agent", role, *write, "second"), f"{tool} answer\n")
                 first, second = self.log()[-2:]
                 self.assertEqual((first["tool"], first["old"], second["old"]), (tool, None, first["session"]))
                 self.assertIn("It's ’first’", first["prompt"])
                 self.assertEqual((first["cwd"], first["task"]), (str(self.folder / "project"), "1"))
+
+    @unittest.skipUnless(tests.WINDOWS, "Claude Code has a sandbox here")
+    def test_claude_role_does_not_write_without_a_sandbox(self):
+        self.assertIn("WSL2", self.orchestra("agent", "debugging", "--write", "x", code=2))
+        self.assertEqual(self.log(), [])
 
     def test_stored_message_reaches_the_chief_and_only_the_answer_is_printed(self):
         waiting = self.home / "chats" / "codex" / "chat-1" / "messages.jsonl"

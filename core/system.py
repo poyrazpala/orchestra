@@ -94,7 +94,8 @@ def become(program, args):
     if not WINDOWS:
         os.execv(program, command)
     signal.signal(signal.SIGINT, signal.SIG_IGN)  # Ctrl-C belongs to the program.
-    return subprocess.Popen(command).wait()
+    # The panel needs Python to name a command that a chat can run.
+    return subprocess.Popen(command, env={**os.environ, "ORCHESTRA_PYTHON": sys.executable}).wait()
 
 
 def interrupt():

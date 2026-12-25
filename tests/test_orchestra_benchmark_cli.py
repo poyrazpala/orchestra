@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -302,7 +303,7 @@ class BenchmarkCLIIntegrationTests(unittest.TestCase):
             env = os.environ.copy()
             env["ORCHESTRA_HOME"] = str(home)
             proc_json = subprocess.run(
-                [str(CLI_BIN), "show", "--json"],
+                [sys.executable, str(CLI_BIN), "show", "--json"],
                 env=env,
                 capture_output=True,
                 text=True,
@@ -319,7 +320,7 @@ class BenchmarkCLIIntegrationTests(unittest.TestCase):
             self.assertEqual(sources, {"codex": "estimated_user_rate", "opencode": "provider"})
 
             proc_text = subprocess.run(
-                [str(CLI_BIN), "show"],
+                [sys.executable, str(CLI_BIN), "show"],
                 env=env,
                 capture_output=True,
                 text=True,

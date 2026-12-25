@@ -179,21 +179,27 @@ const PAUSED_MARKER: &str = "orchestra-paused";
 /// Commands of `orchestra` that show their output in the chat: `/orchestra usage`.
 const REPORTS: [&str; 2] = ["usage", "doctor"];
 
+const PROGRAM: &str = if cfg!(windows) {
+    "orchestra.cmd"
+} else {
+    "orchestra"
+};
+
 /// The folder of the Orchestra installation that this program belongs to.
 fn installation() -> Result<std::path::PathBuf, String> {
     let exe = std::env::current_exe()
-        .and_then(std::fs::canonicalize)
+        .and_then(dunce::canonicalize)
         .map_err(|e| e.to_string())?;
     exe.ancestors()
         .nth(3)
-        .filter(|_| exe.ends_with(".orchestra/native/codex"))
+        .filter(|_| exe.with_extension("").ends_with(".orchestra/native/codex"))
         .map(std::path::Path::to_path_buf)
         .ok_or_else(|| "Orchestra kurulum dizini bulunamadı.".to_string())
 }
 
 fn run_orchestra(args: &[&str]) -> Result<std::process::Output, String> {
     let root = installation()?;
-    std::process::Command::new(root.join("orchestra"))
+    std::process::Command::new(root.join(PROGRAM))
         .args(args)
         .output()
         .map_err(|e| e.to_string())

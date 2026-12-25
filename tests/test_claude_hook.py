@@ -10,8 +10,11 @@ import sys
 import tempfile
 import unittest
 
+from hooks import agy_hook
+
 
 ROOT = Path(__file__).resolve().parents[1]
+COMMAND = agy_hook.orchestra_command() if tests.WINDOWS else str(ROOT / "orchestra")
 OPUS = {"provider": "claude", "model": "opus"}
 GEMINI = {"provider": "antigravity", "model": "gemini-a"}
 OTHER = {"type": "command", "command": "true"}
@@ -76,7 +79,7 @@ class Chief(HookCase):
         text = self.say()
         self.assertIn("bu sohbetin Chief'i sensin", text)
         self.assertIn("- testing: antigravity gemini-a", text)
-        self.assertIn(f"{ROOT / 'orchestra'} agent ROL 'mesaj' --host claude", text)
+        self.assertIn(f"{COMMAND} agent ROL 'mesaj' --host claude", text)
         self.assertEqual((self.say("Devam"), self.say("<task-notification>"), self.waiting()), ("", "", []))
 
     def test_chat_without_a_chief_leads_with_its_own_model(self):

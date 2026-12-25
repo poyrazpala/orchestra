@@ -25,6 +25,12 @@ const CANCELLED: &str = "Bu sohbetteki önceki Orchestra rol atamaları artık g
 const WAIT: &str = "İş dakikalar sürebilir. Komut bitene kadar tek çağrıda bekle: session_id \
     döndükçe boş write_stdin'i (yield_time_ms 300000) yinele. exec betiğinde bu döngüyü betiğin \
     içine yaz ve ilk satıra // @exec: {\"yield_time_ms\": 3600000} koy.";
+/// PowerShell before version 7.3 loses a `"` inside a message.
+const QUOTE: &str = if cfg!(windows) {
+    " ve \" yerine ”"
+} else {
+    ""
+};
 const LOW_QUOTA: &str = "Codex'in 5 saatlik kotası azaldı. Bir iş hem codex hem antigravity \
     rolüne uyuyorsa antigravity rolünü seç.";
 
@@ -102,24 +108,49 @@ pub(crate) fn start_with_chief(
     }
 }
 
-/// The program that reaches the agents outside Codex.
-fn command() -> String {
-    installation().map_or_else(
-        |_| "orchestra".into(),
-        |root| root.join("orchestra").to_string_lossy().into_owned(),
-    )
+/// The words that start the program which reaches the agents outside Codex.
+fn command() -> Vec<String> {
+    let Ok(root) = installation() else {
+        return vec!["orchestra".into()];
+    };
+    let program = root.join("orchestra").to_string_lossy().into_owned();
+    if !cfg!(windows) {
+        return vec![program];
+    }
+    // cmd.exe would take a message apart, so a chat starts Python itself and not the .cmd file.
+    let python = std::env::var("ORCHESTRA_PYTHON").unwrap_or_else(|_| "python".into());
+    vec![python, program]
 }
 
-fn outside_sandbox(command: &str, action: &str) -> String {
-    let rule = serde_json::json!([command, action]);
+fn outside_sandbox(command: &[String], action: &str) -> String {
+    let mut rule = command.to_vec();
+    rule.push(action.into());
+    let rule = serde_json::json!(rule);
     format!(
         "Komutu tek başına ve sandbox dışında çalıştır (sandbox_permissions \"require_escalated\", \
          prefix_rule {rule})."
     )
 }
 
-fn quoted(command: &str) -> String {
-    shlex::try_quote(command).map_or_else(|_| command.into(), Into::into)
+fn quoted(command: &[String]) -> String {
+    if !cfg!(windows) {
+        return shlex::try_join(command.iter().map(String::as_str))
+            .unwrap_or_else(|_| command.join(" "));
+    }
+    let plain = |word: &str| {
+        word.chars()
+            .all(|c| c.is_alphanumeric() || r"\/:._-".contains(c))
+    };
+    let words: Vec<String> = command
+        .iter()
+        .map(|word| match plain(word) {
+            true => word.clone(),
+            false => format!("'{}'", word.replace('\'', "''")),
+        })
+        .collect();
+    // PowerShell starts a program in quotes only after `&`.
+    let call = if words[0].starts_with('\'') { "& " } else { "" };
+    format!("{call}{}", words.join(" "))
 }
 
 /// What `orchestra` keeps for a chat.
@@ -418,7 +449,7 @@ impl ChatWidget {
         }
     }
 
-    fn chief_text(&self, roles: &Assignments, command: &str) -> String {
+    fn chief_text(&self, roles: &Assignments, command: &[String]) -> String {
         let agents: Vec<String> = roles
             .iter()
             .filter(|(role, _)| **role != Role::Chief)
@@ -452,7 +483,7 @@ impl ChatWidget {
              - Diğer rollere, spawn_agent aracın yoksa hepsine, şu komutla iş ver: {} agent ROL \
              'mesaj' --host codex\n  {} Dosya değiştirecek, komut veya test çalıştıracak ya da görsel üretecek \
              işte --write, rolün önceki işiyle ilgisi olmayan yeni işte --new ekle. Mesajda ' \
-             yerine ’ yaz. {WAIT} Aynı mesajı ikinci kez gönderme.",
+             yerine ’{QUOTE} yaz. {WAIT} Aynı mesajı ikinci kez gönderme.",
             RULES.trim(),
             quoted(command),
             outside_sandbox(command, "agent"),
@@ -460,7 +491,7 @@ impl ChatWidget {
     }
 }
 
-fn messenger_text(chief: &Assignment, command: &str) -> String {
+fn messenger_text(chief: &Assignment, command: &[String]) -> String {
     format!(
         "Orchestra açık ve bu sohbetin Chief'i ayrı bir oturumda çalışıyor: {}. Sen yalnızca \
          aracısın. Kullanıcının mesajı iletilmek üzere kaydedildi. Şu komut onu Chief'e iletir ve \

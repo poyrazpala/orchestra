@@ -17,7 +17,7 @@ args = sys.argv[1:]
 cwd = pathlib.Path.cwd()
 files = {
     path.relative_to(cwd).as_posix(): path.read_text()
-    for path in sorted(cwd.rglob("*")) if path.is_file()
+    for path in sorted(cwd.rglob("*")) if path.is_file() and path.suffix.lower() != ".exe"
 }
 pathlib.Path(os.environ["TEST_AGY_LOG"]).write_text(
     json.dumps({"args": args, "cwd": str(cwd), "files": files})

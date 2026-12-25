@@ -9,8 +9,11 @@ import sys
 import tempfile
 import unittest
 
+from hooks import agy_hook
+
 
 ROOT = Path(__file__).resolve().parents[1]
+COMMAND = agy_hook.orchestra_command() if tests.WINDOWS else str(ROOT / "orchestra")
 ROLES = {"testing": {"provider": "codex", "model": "m"}}
 CHANGE = ("\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from {} to {}. "
           "No need to comment on this change if the user doesn't ask about it.\n</USER_SETTINGS_CHANGE>")
@@ -171,7 +174,7 @@ class ChiefInTheChat(HookCase):
         self.chief(*self.HERE)
         answer = self.call(message("Merhaba"))
         text = self.text(answer)
-        for part in ("Chief'i sensin", "- testing: codex m", "Alt ajan bu sohbeti görmez", f"{ROOT / 'orchestra'} agent ROL",
+        for part in ("Chief'i sensin", "- testing: codex m", "Alt ajan bu sohbeti görmez", f"{COMMAND} agent ROL",
                      "BypassSandbox true"):
             self.assertIn(part, text)
         self.assertNotIn("- chief", text)
@@ -198,13 +201,13 @@ class ChiefInTheChat(HookCase):
     def test_chat_passes_messages_on_to_a_chief_on_another_tool(self):
         self.chief("codex", "gpt-x", "--effort", "high")
         first = self.call(message("Hatayı\ndüzelt", ("None", "Gemini 4 Neon (High)")))
-        for part in ("codex gpt-x, efor high", "Sen yalnızca aracısın", f"{ROOT / 'orchestra'} chief", "--write", "olduğu gibi göster",
+        for part in ("codex gpt-x, efor high", "Sen yalnızca aracısın", f"{COMMAND} chief", "--write", "olduğu gibi göster",
                      "BypassSandbox true"):
             self.assertIn(part, self.text(first))
         self.assertEqual(self.waiting(), ["Hatayı\ndüzelt"])
         second = self.text(self.call(message("Hatayı düzelt"), self.note(first), message("Test et")))
         self.assertEqual(self.waiting(), ["Hatayı\ndüzelt", "Test et"])
-        self.assertIn(f"{ROOT / 'orchestra'} chief", second)
+        self.assertIn(f"{COMMAND} chief", second)
         self.assertLess(len(second), 260)
 
     def test_every_message_is_passed_on_once_whatever_starts_the_model(self):

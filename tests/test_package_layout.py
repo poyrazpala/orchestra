@@ -37,8 +37,8 @@ class PackageLayout(unittest.TestCase):
             for name in PROGRAMS:
                 link = folder / Path(name).name
                 link.symlink_to(ROOT / name)
-                # Windows starts Python for them, or the .cmd file.
-                commands = [[sys.executable, ROOT / name], [sys.executable, link]] if tests.WINDOWS else [[ROOT / name], [link]]
+                # Windows starts Python for them, or the .cmd file. Python does not follow a link there.
+                commands = [[sys.executable, ROOT / name]] if tests.WINDOWS else [[ROOT / name], [link]]
                 if tests.WINDOWS and name == "orchestra":
                     commands.append([ROOT / "orchestra.cmd", "usage"])
                 for command in commands:

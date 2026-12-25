@@ -1,0 +1,57 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+        python: ["3.12", "3.13"]
+        include:
+          - {os: ubuntu-latest, python: "3.10"}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m tests.run --annotate
+
+  # The Codex panel for Windows. A push that does not change it ends at once.
+  panel:
+    if: github.event_name == 'push'
+    strategy:
+      fail-fast: false
+      matrix:
+        task: [test, build]
+    runs-on: windows-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: python .github/panel.py ${{ matrix.task }}
+        run: |  # The drive of the checkout is too small for the build.
+          git clone -q . C:/o
+          cd C:/o
+          python .github/panel.py ${{ matrix.task }}
+        env:
+          BEFORE: ${{ github.event.before }}
+      - uses: actions/upload-artifact@v4
+        if: matrix.task == 'build'
+        with:
+          name: codex-panel-windows
+          path: C:/o/.orchestra/native/*.exe
+          include-hidden-files: true
+          if-no-files-found: ignore

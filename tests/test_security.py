@@ -64,6 +64,7 @@ class SourceRules(unittest.TestCase):
             ("core/panel.py", "subprocess.check_output"), ("core/panel.py", "subprocess.run"),
             ("core/system.py", "subprocess.Popen"), ("core/system.py", "subprocess.run"), ("core/system.py", "os.kill"),
             ("core/system.py", "os.execv"),
+            (".github/panel.py", "subprocess.Popen"), (".github/panel.py", "subprocess.run"),
             ("benchmark/orchestra_benchmark_providers.py", "os.killpg"),
             # Reads a field whose name is written next to it.
             ("benchmark/orchestra_benchmark.py", "getattr"), ("benchmark/orchestra_benchmark_matrix_report.py", "getattr"),
@@ -105,7 +106,7 @@ class SourceRules(unittest.TestCase):
 
     def test_panel_starts_only_the_model_catalog_and_opens_no_connection(self):
         commands = [match for text in RUST.values() for match in re.findall(r"Command::new\(.*", text)]
-        self.assertEqual(commands, ['Command::new(root.join("orchestra"))'])
+        self.assertEqual(commands, ["Command::new(root.join(PROGRAM))"])
         for name, text in RUST.items():
             with self.subTest(file=name):
                 self.assertNotRegex(text, r"\bunsafe\b|\breqwest\b|\bhyper\b|TcpStream|UdpSocket|include_bytes!|libc::")

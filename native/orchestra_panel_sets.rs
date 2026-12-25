@@ -335,9 +335,7 @@ fn expand_tilde(raw: &str, home: Option<&Path>) -> Result<PathBuf, String> {
 }
 
 pub(super) fn resolve_orchestra_home() -> Result<PathBuf, String> {
-    let home_dir = std::env::var_os("HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from);
+    let home_dir = dirs::home_dir();
     if let Some(raw) = std::env::var_os("ORCHESTRA_HOME") {
         let text = raw.to_string_lossy();
         let trimmed = text.trim();

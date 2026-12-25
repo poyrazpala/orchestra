@@ -231,7 +231,7 @@ class NativeLauncherTests(unittest.TestCase):
 
     def test_low_memory_mac_caps_parallel_cargo_jobs_at_four(self):
         apply_defaults = runpy.run_path(str(LAUNCHER))["apply_fast_build_defaults"]
-        with patch("os.sysconf", side_effect=lambda name: 4096 if name == "SC_PAGE_SIZE" else 2 * 1024 ** 2):
+        with patch("os.sysconf", create=True, side_effect=lambda name: 4096 if name == "SC_PAGE_SIZE" else 2 * 1024 ** 2):
             off_env = {}
             apply_defaults(off_env)
             self.assertEqual(off_env["CARGO_BUILD_JOBS"], "4")
@@ -408,17 +408,17 @@ class PatchTests(unittest.TestCase):
         for relative, content in {**self.upstream, "codex-rs/Cargo.lock": "released\n", "README.md": "Codex\n"}.items():
             path = self.source / relative
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(content)
+            path.write_text(content, newline="\n")
         self.commit()
 
     def commit(self):
-        for command in (["init", "-q"], ["add", "."], ["commit", "-q", "--no-verify", "-m", "release"]):
+        for command in (["init", "-q"], ["config", "core.autocrlf", "false"], ["add", "."], ["commit", "-q", "--no-verify", "-m", "release"]):
             subprocess.run(["git", "-C", self.source, "-c", "user.name=t", "-c", "user.email=t@localhost",
                             "-c", "commit.gpgsign=false", *command], check=True)
 
     def apply(self):
         self.launcher["apply_patch"]("git", self.source)
-        return {str(path.relative_to(self.source)): path.read_text()
+        return {path.relative_to(self.source).as_posix(): path.read_text()
                 for path in self.source.rglob("*") if path.is_file() and ".git" not in path.parts}
 
     def test_every_patch_and_panel_source_is_installed(self):

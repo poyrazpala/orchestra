@@ -13,6 +13,7 @@ import ipaddress
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -65,7 +66,8 @@ def program(path, source):
     code = io.BytesIO()
     with zipfile.ZipFile(code, "w") as archive:
         archive.writestr("__main__.py", source)
-    path.write_bytes(_windows_launcher() + f'#!"{sys.executable}"\r\n'.encode() + code.getvalue())
+    # The real tools read and write UTF-8, whatever the code page is.
+    path.write_bytes(_windows_launcher() + f'#!"{sys.executable}" -X utf8\r\n'.encode() + code.getvalue())
     return path
 
 
@@ -130,12 +132,14 @@ def _is_real_tool(name, environment):
     return temporary not in Path(path).resolve().parents
 
 
-def _is_foreign(pid):
+def _is_foreign(pid, number):
     """Is this a running program from outside this terminal session? Fake processes have made-up ids."""
     if WINDOWS:
-        return True  # Nothing here uses such ids there.
+        return number != signal.CTRL_BREAK_EVENT  # That reaches only programs in the same console.
+    if abs(pid) == 1:  # -1 means every program.
+        return True
     try:
-        return os.getsid(pid) != os.getsid(0)
+        return os.getsid(abs(pid)) != os.getsid(0)
     except OSError:
         return False  # Nothing runs under this id.
 
@@ -167,7 +171,8 @@ def _guard(event, args):
             _refuse(f"live file used: {os.fsdecode(path)}")
     elif event in _PATH_EVENTS:
         for path, folder in _PATH_EVENTS[event]:
-            if _is_live(args[path], None if folder is None else args[folder]):
+            # Python 3.10 does not name the folder of shutil.rmtree.
+            if _is_live(args[path], args[folder] if folder is not None and folder < len(args) else None):
                 _refuse(f"live file used: {os.fsdecode(args[path])}")
     elif event in ("subprocess.Popen", "os.exec", "os.posix_spawn"):
         # Windows passes one line on, and the name of the program is its first word.
@@ -177,7 +182,7 @@ def _guard(event, args):
             _refuse(f"real tool started: {os.fsdecode(started)}")
         if Path(os.fsdecode(started)).stem == "git" and REMOTE_GIT & {str(part) for part in command}:
             _refuse("git used the network")
-    elif event in ("os.kill", "os.killpg") and args[1] and _is_foreign(args[0]):
+    elif event in ("os.kill", "os.killpg") and args[1] and _is_foreign(*args[:2]):
         _refuse(f"signal to a program that the tests did not start: {args[0]}")
     elif event == "socket.connect" and _is_remote(args[1]):
         _refuse(f"internet connection: {args[1][0]}")
@@ -194,6 +199,7 @@ def _report():
     found = set(VIOLATIONS)
     if CHILD_VIOLATIONS.exists():
         found |= set(CHILD_VIOLATIONS.read_text().splitlines())
+    _PATH_EVENTS.clear()  # A link to a live folder may be left in the sandbox. Only the link goes.
     shutil.rmtree(SANDBOX, ignore_errors=True)
     if found:
         print("\nISOLATION FAILED\n" + "\n".join(sorted(found)), file=sys.stderr, flush=True)

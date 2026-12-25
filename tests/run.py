@@ -50,8 +50,20 @@ def run(path, coverage, timeout, environment):
                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         code, output = done.returncode, done.stdout
     except subprocess.TimeoutExpired as exc:
-        code, output = 124, (exc.stdout or b"").decode(errors="replace") + f"\nTimed out after {timeout} s."
+        output = exc.stdout or ""  # Text on Windows, bytes elsewhere.
+        output = output if isinstance(output, str) else output.decode(errors="replace")
+        code, output = 124, f"{output}\nTimed out after {timeout} s."
     return path, *summarize(code, output), output, time.monotonic() - started
+
+
+def annotation(name, output, level):
+    """GitHub shows the start of this text on the page of a run, and ten texts of each level."""
+    # What the standard library did on the way to an error only takes up room.
+    output = re.sub(rf'^  File "(?!{re.escape(str(ROOT))})[^"\n]*".*\n(?:    .*\n)*', "", output, flags=re.M)
+    output = re.sub(r"^ +[~^]+\n", "", output, flags=re.M)
+    first = re.search(r"^={70}$", output, re.M)
+    text = output[first.start() if first else 0:][:4000]
+    return f"::{level} title={name}::" + text.replace("%", "%25").replace("\r", "").replace("\n", "%0A")
 
 
 def main(argv=None):
@@ -60,6 +72,7 @@ def main(argv=None):
     parser.add_argument("-j", "--jobs", type=int, default=max(1, (os.cpu_count() or 2) - 2))
     parser.add_argument("--timeout", type=int, default=300, help="seconds allowed for one file")
     parser.add_argument("--coverage", action="store_true")
+    parser.add_argument("--annotate", action="store_true", help="show the failures on the page of a GitHub Actions run")
     args = parser.parse_args(argv)
     files = discover(args.words)
     if not files:
@@ -75,8 +88,10 @@ def main(argv=None):
                 print(f'{"ok  " if passed else "FAIL"} {path.name:42} {count:4} tests {seconds:6.1f} s', flush=True)
                 if not passed:
                     failed.append((path.name, output))
-        for name, output in failed:
+        for number, (name, output) in enumerate(failed):
             print(f"\n===== {name}\n{output.rstrip()}")
+            if args.annotate:
+                print(annotation(name, output, ("error", "warning", "notice")[min(number // 10, 2)]))
         if args.coverage:
             for action in (["combine", "--quiet"], ["report", "--show-missing", "--skip-covered"]):
                 subprocess.run([sys.executable, "-m", "coverage", *action], cwd=ROOT, env=environment, check=False)
