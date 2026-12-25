@@ -270,6 +270,9 @@ class CommandLine(unittest.TestCase):
                                                 job("chief", "opus", 2), job("testing", "sonnet", 1)]}))
         adapter = self.run_cli("run", "--max-calls", "9", "--finalists", str(path), "--task", "plan")[3]
         self.assertEqual(adapter.calls, [("chief", "opus", "low", "plan")])
+        with patch.dict("os.environ", {"HOME": str(self.folder), "USERPROFILE": str(self.folder)}):
+            again = self.run_cli("run", "--max-calls", "9", "--finalists", "~/matrix.json", "--task", "plan")
+        self.assertEqual((again[0], again[3].calls), (0, []))
         path.write_text(json.dumps({"records": [job("chief", "opus", 0)]}))
         self.assertIn("no finalists", self.run_cli("run", "--max-calls", "9", "--finalists", str(path))[2])
 

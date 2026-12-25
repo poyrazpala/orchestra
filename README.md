@@ -112,7 +112,7 @@ Whether agents may work without a question is your decision, so Orchestra never 
   {"permissions": {"allow": ["Bash(/path/to/orchestra/orchestra agent *)"]}}
   ```
 
-  On Windows the command starts with Python, so the rule needs both paths as they stand in the refused command, for example `Bash(C:/path/to/python.exe C:/path/to/orchestra/orchestra agent *)`.
+  On Windows the command starts with Python, so the rule needs both paths as they stand in the refused command, for example `Bash(C:/path/to/python.exe C:/path/to/orchestra/orchestra agent *)`. If the refused call used the PowerShell tool, write `PowerShell(...)` instead of `Bash(...)`.
 
   Claude Code reads such a rule before the classifier. From then on nobody checks what the agents are told, so choose this only for projects where you would let them work alone. The limits in the table and the [two safeguards](#the-chief-and-its-subagents) stay in place.
 
