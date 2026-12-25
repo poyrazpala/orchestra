@@ -1,7 +1,6 @@
 """Build and launch a local Codex with a native /orchestra command."""
 
 from contextlib import contextmanager
-import fcntl
 import os
 from pathlib import Path
 import platform
@@ -13,15 +12,20 @@ import tarfile
 from tempfile import TemporaryDirectory
 import time
 
+from core import system
+
 
 ROOT = Path(__file__).resolve().parents[1]
 PROGRAM = ROOT / "orchestra"
 BUILD = ROOT / ".orchestra" / "native"
-BINARY = BUILD / "codex"
+BINARY = BUILD / f"codex{system.EXE}"
 TAG = "rust-v0.180.0"  # The release the patches below were written for and tested with.
 UPSTREAM = "https://github.com/openai/codex.git"
 RELEASES = "https://github.com/openai/codex/releases/download"
-SCRIPT_HOST = "codex-code-mode-host"
+# Programs of the official release that Codex looks for next to itself. The first one runs the scripts of newer
+# models, which cannot run any command without it. It contains the V8 engine, which takes hours to compile. The
+# others are the sandbox of Windows. Orchestra changes nothing in them.
+HELPERS = ("codex-code-mode-host", *(("codex-command-runner", "codex-windows-sandbox-setup") if system.WINDOWS else ()))
 UPDATE_INTERVAL = 24 * 60 * 60
 PATCHES = {
     "codex-rs/tui/src/slash_command.rs": (
@@ -266,7 +270,7 @@ def apply_patch(git, source):
         # Cargo compiles a file again when it is written, even with the same content.
         if not path.is_file() or path.read_text(encoding="utf-8") != content:
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(content, encoding="utf-8")
+            path.write_text(content, encoding="utf-8", newline="\n")
 
 
 def rust_cargo():
@@ -274,8 +278,8 @@ def rust_cargo():
     rustup = shutil.which("rustup")
     if cargo and rustup:
         return cargo
-    user_cargo = Path.home() / ".cargo" / "bin" / "cargo"
-    if user_cargo.is_file() and (user_cargo.parent / "rustup").is_file():
+    user_cargo = Path.home() / ".cargo" / "bin" / f"cargo{system.EXE}"
+    if user_cargo.is_file() and user_cargo.with_name(f"rustup{system.EXE}").is_file():
         return str(user_cargo)
     raise RuntimeError(
         "Rust derleme araçları bulunamadı. https://rustup.rs üzerinden rustup kurup "
@@ -323,7 +327,7 @@ def cleanup_build_artifacts(build_dir):
             entry.name in ("target", "source")
             or entry.name.startswith(("source-", "clone-", "install-"))
         ):
-            shutil.rmtree(entry, ignore_errors=True)
+            system.delete_folder(entry)
 
 
 @contextmanager
@@ -334,8 +338,8 @@ def patched_source(tag=None):
     if not git:
         raise RuntimeError("Kaynak kodu almak için git gerekli.")
     BUILD.mkdir(parents=True, exist_ok=True)
-    with (BUILD / "build.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with (BUILD / "build.lock").open("ab") as lock:
+        system.lock(lock)
         if tag is None:
             versions = filter(None, (TAG.removeprefix("rust-v"), installed_version()))
             tag = f"rust-v{max(versions, key=stable_version)}"
@@ -343,7 +347,9 @@ def patched_source(tag=None):
         if not source.exists():
             with TemporaryDirectory(dir=BUILD, prefix="clone-") as staging:
                 checkout = Path(staging) / "source"
-                subprocess.run([git, "clone", "--depth", "1", "--branch", tag, UPSTREAM, checkout], check=True)
+                # Git for Windows would change line ends and refuse long paths.
+                subprocess.run([git, "clone", "-c", "core.autocrlf=false", "-c", "core.longpaths=true",
+                                "--depth", "1", "--branch", tag, UPSTREAM, checkout], check=True)
                 checkout.rename(source)
         head = subprocess.check_output([git, "-C", source, "rev-parse", "HEAD"], text=True).strip()
         tagged = subprocess.check_output(
@@ -370,34 +376,33 @@ def run_panel_tests():
     print("Derleme önbelleği korundu. orchestra build bitince siler.")
 
 
-def script_host(tag, folder):
-    """Fetch the official program that runs the scripts of newer models. Codex looks for it next to itself.
-
-    Without it those models cannot run any command. It contains the V8 engine, which takes hours to
-    compile, and Orchestra changes nothing in it.
-    """
-    system = {"Darwin": "apple-darwin", "Linux": "unknown-linux-musl"}.get(platform.system())
-    machine = {"arm64": "aarch64"}.get(platform.machine(), platform.machine())
-    name = f"{SCRIPT_HOST}-{machine}-{system}"
-    archive, host = folder / f"{name}.tar.gz", folder / SCRIPT_HOST
+def official_program(name, tag, folder):
+    """Fetch one of the HELPERS from the official release of the same version."""
+    system_name = {"Darwin": "apple-darwin", "Linux": "unknown-linux-musl",
+                   "Windows": "pc-windows-msvc.exe"}.get(platform.system())
+    machine = {"arm64": "aarch64", "ARM64": "aarch64", "AMD64": "x86_64"}.get(platform.machine(), platform.machine())
+    packed = f"{name}-{machine}-{system_name}"
+    archive, program = folder / f"{packed}.tar.gz", folder / f"{name}{system.EXE}"
     subprocess.run(
-        ["curl", "-fsSL", "--retry", "2", "-o", archive, f"{RELEASES}/{tag}/{name}.tar.gz"], check=True,
+        ["curl", "-fsSL", "--retry", "2", "-o", archive, f"{RELEASES}/{tag}/{packed}.tar.gz"], check=True,
     )
     try:
-        with tarfile.open(archive) as files, host.open("wb") as program:
-            shutil.copyfileobj(files.extractfile(name), program)
+        with tarfile.open(archive) as files, program.open("wb") as copy:
+            shutil.copyfileobj(files.extractfile(packed), copy)
     except (KeyError, tarfile.TarError) as error:
-        raise RuntimeError(f"{name} indirilen arşivden çıkarılamadı. {error}") from error
-    host.chmod(0o755)
-    subprocess.run([host, "--help"], stdout=subprocess.DEVNULL, timeout=10, check=True)
-    return host
+        raise RuntimeError(f"{packed} indirilen arşivden çıkarılamadı. {error}") from error
+    program.chmod(0o755)
+    if name == HELPERS[0]:  # The others have no --help and would start their work.
+        subprocess.run([program, "--help"], stdout=subprocess.DEVNULL, timeout=10, check=True)
+    return program
 
 
 def build(tag=None):
     with patched_source(tag) as (tag, cargo, cargo_env, workspace):
         target = BUILD / "target"
         with TemporaryDirectory(dir=BUILD, prefix="install-") as staging:
-            host = script_host(tag, Path(staging))  # Before the compiler, which takes much longer.
+            # Before the compiler, which takes much longer.
+            helpers = [official_program(name, tag, Path(staging)) for name in HELPERS]
             subprocess.run(
                 [cargo, "build", "--locked", "--release", "--target-dir", target,
                  "-p", "codex-cli", "--bin", "codex"],
@@ -405,12 +410,12 @@ def build(tag=None):
                 env=cargo_env,
                 check=True,
             )
-            binary = Path(staging) / "codex"
-            shutil.copy2(target / "release" / "codex", binary)
+            binary = Path(staging) / BINARY.name
+            shutil.copy2(target / "release" / BINARY.name, binary)
             if binary_version(binary) != tag.removeprefix("rust-v"):
                 raise RuntimeError(f"Derlenen Codex, beklenen {tag} sürümünü bildirmedi.")
-            host.replace(BINARY.with_name(SCRIPT_HOST))
-            binary.replace(BINARY)
+            for program in (*helpers, binary):
+                system.replace_program(program, BINARY.with_name(program.name))
         cleanup_build_artifacts(BUILD)
     print(f"Kuruldu. {BINARY}", flush=True)
     print("Başlatmak için orchestra")
@@ -440,9 +445,9 @@ def stable_version(version):
 def update(background=False):
     BUILD.mkdir(parents=True, exist_ok=True)
     checked_at = BUILD / "update.checked"
-    with (BUILD / "update.lock").open("a") as lock:
+    with (BUILD / "update.lock").open("ab") as lock:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            system.lock(lock, wait=False)
         except BlockingIOError:
             print("Orchestra güncellemesi zaten çalışıyor.")
             return
@@ -450,7 +455,7 @@ def update(background=False):
             return
         checked_at.touch()
         latest = subprocess.check_output(
-            ["npm", "view", "@openai/codex@latest", "version", "--fetch-retries=0",
+            [shutil.which("npm") or "npm", "view", "@openai/codex@latest", "version", "--fetch-retries=0",
              "--fetch-timeout=10000"], text=True, timeout=20,
         ).strip()
         latest_version = stable_version(latest)
@@ -484,10 +489,10 @@ def start_background_update():
         return
     try:
         BUILD.mkdir(parents=True, exist_ok=True)
-        with (BUILD / "update.log").open("a") as log:
+        with (BUILD / "update.log").open("ab") as log:
             subprocess.Popen(
                 [sys.executable, str(PROGRAM), "update", "--background"],
-                stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
+                stdin=subprocess.DEVNULL, stdout=log, stderr=log, **system.BACKGROUND,
             )
     except OSError as error:
         print(f"Orchestra güncelleme kontrolü başlatılamadı. {error}", file=sys.stderr)
@@ -499,4 +504,4 @@ def launch(args):
         raise RuntimeError("Yerel Codex henüz derlenmedi. orchestra build")
     if sys.stdin.isatty() and sys.stdout.isatty() and args not in (["--version"], ["-V"], ["--help"], ["-h"]):
         start_background_update()
-    os.execv(BINARY, [str(BINARY), *args])
+    return system.become(BINARY, args)

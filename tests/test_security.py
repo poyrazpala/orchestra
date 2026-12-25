@@ -60,7 +60,7 @@ class SourceRules(unittest.TestCase):
             r"|subprocess\.(run|Popen|call|check_\w+|get\w+)|importlib.*|runpy.*"
             r"|(builtins|os|subprocess|sys|shutil|signal) as \w+")
         self.assertEqual({(name, used) for name, tree in CODE.items() for used in mentions(tree) if risky.fullmatch(used)}, {
-            ("core/panel.py", "os.execv"), ("core/panel.py", "subprocess.Popen"),
+            ("core/panel.py", "subprocess.Popen"),
             ("core/panel.py", "subprocess.check_output"), ("core/panel.py", "subprocess.run"),
             ("core/system.py", "subprocess.Popen"), ("core/system.py", "subprocess.run"), ("core/system.py", "os.kill"),
             ("core/system.py", "os.execv"),

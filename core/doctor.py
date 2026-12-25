@@ -5,15 +5,14 @@ from pathlib import Path
 import re
 import shutil
 
-from core import usage
+from core import panel, usage
 from core.providers import (_antigravity_model_entries, _executable, _invoke, _resolve_antigravity_model, list_models,
                             model_options)
 from hooks import agy_hook, claude_hook
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PANEL = ROOT / ".orchestra/native/codex"
-SCRIPT_HOST = "codex-code-mode-host"
+PANEL = panel.BINARY
 OK, WARNING, PROBLEM = "✓", "!", "✗"
 LOW_QUOTA = 10
 RESUME = {"codex": "Codex'te /orchestra yaz ve Kaydet'i seç.", "antigravity": "orchestra roles resume --host antigravity",
@@ -48,8 +47,9 @@ def check_panel():
     if not installed:
         return [(PROBLEM, "Panelli Codex kurulu değil veya başlamıyor.", "orchestra build")]
     rows = [(OK, f"Panelli Codex {installed[0]}", "")]
-    if not os.access(PANEL.with_name(SCRIPT_HOST), os.X_OK):
-        rows.append((PROBLEM, f"{SCRIPT_HOST} eksik. Yeni modeller komut çalıştıramaz.", "orchestra build"))
+    for name in panel.HELPERS:
+        if not os.access(PANEL.with_name(name + PANEL.suffix), os.X_OK):
+            rows.append((PROBLEM, f"{name} eksik. Codex bazı modellerde komut çalıştıramaz.", "orchestra build"))
     official = shutil.which("codex")
     newer = official and _version(official)
     if newer and newer[1] > installed[1]:

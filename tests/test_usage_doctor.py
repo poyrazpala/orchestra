@@ -32,7 +32,7 @@ class HomeCase(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.home = Path(directory.name).resolve()
-        environment = patch.dict(os.environ, HOME=str(self.home), ORCHESTRA_HOME=str(self.home / "orchestra"),
+        environment = patch.dict(os.environ, **tests.home(self.home), ORCHESTRA_HOME=str(self.home / "orchestra"),
                                  CODEX_HOME=str(self.home / "codex"))
         environment.start()
         self.addCleanup(environment.stop)
@@ -56,7 +56,8 @@ class Ledger(HomeCase):
 
     def test_file_is_private_and_a_damaged_or_old_line_is_left_out(self):
         usage.record("codex", "testing", CODEX, 1, {"input": 1, "cached": 0, "output": 1}, True)
-        self.assertEqual(stat.S_IMODE(usage.ledger().stat().st_mode), 0o600)
+        if not tests.WINDOWS:  # There the home folder is private as a whole.
+            self.assertEqual(stat.S_IMODE(usage.ledger().stat().st_mode), 0o600)
         good = json.loads(usage.ledger().read_text())
         with usage.ledger().open("a") as handle:
             handle.write("\n".join(("{", "[]", "{}", '{"time": "x"}', json.dumps({**good, "time": time.time() - 8 * 86400}))) + "\n")
@@ -64,7 +65,7 @@ class Ledger(HomeCase):
         self.assertEqual([row["messages"] for row in usage.summary(9)], [2])
 
     def test_answer_survives_when_nothing_can_be_written(self):
-        with patch.dict(os.environ, ORCHESTRA_HOME="/dev/null/x"):
+        with patch.dict(os.environ, ORCHESTRA_HOME=tests.UNWRITABLE):
             usage.record("codex", "testing", CODEX, 1, None, True)
         self.assertEqual(usage.summary(7), [])
 
@@ -137,13 +138,12 @@ class Quotas(HomeCase):
 class Doctor(HomeCase):
     def setUp(self):
         super().setUp()
-        self.panel = self.home / "native/codex"
-        self.panel.parent.mkdir()
-        self.program(self.panel, "codex-cli 1.10.0")
-        self.program(self.panel.with_name(doctor.SCRIPT_HOST), "")
-        self.official = self.home / "bin/codex"
-        self.official.parent.mkdir()
-        self.program(self.official, "codex-cli 1.10.0")
+        (self.home / "native").mkdir()
+        (self.home / "bin").mkdir()
+        self.panel = self.program("native/codex", "codex-cli 1.10.0")
+        for name in doctor.panel.HELPERS:
+            self.program(f"native/{name}", "")
+        self.official = self.program("bin/codex", "codex-cli 1.10.0")
         skills = self.home / ".agents/skills"
         skills.mkdir(parents=True)
         for skill in (doctor.ROOT / ".agents/skills").iterdir():
@@ -165,9 +165,8 @@ class Doctor(HomeCase):
             target.start()
             self.addCleanup(target.stop)
 
-    def program(self, path, output, code=0):
-        path.write_text(f"#!/bin/sh\necho '{output}'\nexit {code}\n")
-        path.chmod(0o755)
+    def program(self, name, output, code=0):
+        return tests.program(self.home / name, f"import sys\nprint({output!r})\nsys.exit({code})\n")
 
     def assertFound(self, sign, *words, works):
         text, result = doctor.report(self.profiles)
@@ -182,19 +181,20 @@ class Doctor(HomeCase):
         self.assertNotIn(doctor.WARNING, text)
 
     def test_missing_script_host_is_a_problem(self):
-        self.panel.with_name(doctor.SCRIPT_HOST).unlink()
-        self.assertFound(doctor.PROBLEM, doctor.SCRIPT_HOST, works=False)
+        for name in doctor.panel.HELPERS:
+            self.panel.with_name(name + self.panel.suffix).unlink()
+            self.assertFound(doctor.PROBLEM, name, works=False)
 
     def test_missing_or_broken_panel_is_a_problem(self):
-        self.program(self.panel, "killed", 1)
+        self.program("native/codex", "killed", 1)
         self.assertFound(doctor.PROBLEM, "Panelli Codex", works=False)
         self.panel.unlink()
         self.assertFound(doctor.PROBLEM, "Panelli Codex", works=False)
 
     def test_newer_official_release_and_a_failed_update_are_warnings(self):
-        self.program(self.official, "codex-cli 1.11.0")
+        self.program("bin/codex", "codex-cli 1.11.0")
         self.assertFound(doctor.WARNING, "1.11.0", works=True)
-        self.program(self.official, "codex-cli 1.9.0")
+        self.program("bin/codex", "codex-cli 1.9.0")
         log = self.panel.with_name("update.log")
         log.write_text("Derleniyor\nHata  cargo\n")
         os.utime(log, (time.time() + 5,) * 2)

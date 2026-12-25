@@ -30,10 +30,10 @@ def tool_output(command, **_):
     return f"codex-cli {VERSION}\n" if command[1:] == ["--version"] else "release-commit\n"
 
 
-def fetch_host(tag, folder):
-    host = folder / "codex-code-mode-host"
-    host.write_text(tag)
-    return host
+def fetch_program(name, tag, folder):
+    program = folder / name
+    program.write_text(tag)
+    return program
 
 
 class NativeLauncherTests(unittest.TestCase):
@@ -139,7 +139,7 @@ class NativeLauncherTests(unittest.TestCase):
                     BINARY=binary,
                     rust_cargo=lambda: "cargo",
                     apply_patch=lambda git, source: None,
-                    script_host=fetch_host,
+                    official_program=fetch_program,
                 ),
                 patch("shutil.which", return_value="git"),
                 patch.dict(os.environ, {}, clear=True),
@@ -148,13 +148,16 @@ class NativeLauncherTests(unittest.TestCase):
             ):
                 build()
             self.assertEqual(binary.read_bytes(), b"built codex")
-            self.assertEqual((native / "codex-code-mode-host").read_text(), TAG)
+            for name in panel.HELPERS:
+                self.assertEqual((native / name).read_text(), TAG)
 
     def test_script_host_of_the_same_release_is_fetched(self):
-        script_host = runpy.run_path(str(LAUNCHER))["script_host"]
+        official_program = runpy.run_path(str(LAUNCHER))["official_program"]
         for system, machine, name in (
             ("Darwin", "arm64", "codex-code-mode-host-aarch64-apple-darwin"),
             ("Linux", "x86_64", "codex-code-mode-host-x86_64-unknown-linux-musl"),
+            ("Windows", "AMD64", "codex-code-mode-host-x86_64-pc-windows-msvc.exe"),
+            ("Windows", "ARM64", "codex-code-mode-host-aarch64-pc-windows-msvc.exe"),
         ):
             for packed in (name, "something-else"):
                 commands = []
@@ -174,12 +177,12 @@ class NativeLauncherTests(unittest.TestCase):
                 ):
                     if packed != name:
                         with self.assertRaisesRegex(RuntimeError, name):
-                            script_host(TAG, Path(directory))
+                            official_program("codex-code-mode-host", TAG, Path(directory))
                         continue
-                    host = script_host(TAG, Path(directory))
+                    host = official_program("codex-code-mode-host", TAG, Path(directory))
                     self.assertIn(f"https://github.com/openai/codex/releases/download/{TAG}/{name}.tar.gz", commands[0])
                     self.assertEqual(commands[1], [str(host), "--help"])
-                    self.assertEqual((host.name, host.read_bytes()), ("codex-code-mode-host", b"host"))
+                    self.assertEqual((host.stem, host.read_bytes()), ("codex-code-mode-host", b"host"))
                     self.assertTrue(os.access(host, os.X_OK))
 
     def test_build_skips_workspace_update_when_lockfile_already_synced_and_sets_fast_defaults(self):
@@ -210,7 +213,7 @@ class NativeLauncherTests(unittest.TestCase):
                     BINARY=binary,
                     rust_cargo=lambda: "cargo",
                     apply_patch=lambda git, source: None,
-                    script_host=fetch_host,
+                    official_program=fetch_program,
                 ),
                 patch("shutil.which", return_value="git"),
                 patch.dict(os.environ, {}, clear=True),
@@ -245,7 +248,7 @@ class NativeLauncherTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             result = subprocess.run(
                 [sys.executable, PROGRAM, "build"],
-                env=dict(os.environ, PATH="/usr/bin:/bin", HOME=directory),
+                env={**os.environ, **tests.home(directory), "PATH": directory},
                 capture_output=True, text=True,
             )
         self.assertEqual(result.returncode, 2, result.stderr)
@@ -260,11 +263,11 @@ class NativeLauncherTests(unittest.TestCase):
             ):
                 with (
                     self.subTest(typed=typed), patch.object(panel, "BINARY", binary), patch.object(sys, "argv", ["orchestra", *typed]),
-                    patch.object(panel, "start_background_update"), patch("os.execv") as execute,
+                    patch.object(panel, "start_background_update"), patch("core.system.become") as become,
                 ):
                     binary.touch()
                     main()
-                    execute.assert_called_once_with(binary, [str(binary), *passed])
+                    become.assert_called_once_with(binary, passed)
                     binary.unlink()
                     with self.assertRaisesRegex(RuntimeError, "orchestra build"):
                         main()
@@ -295,10 +298,9 @@ class NativeLauncherTests(unittest.TestCase):
             copy = Path(directory) / "copy"
             shutil.copytree(ROOT, copy, ignore=shutil.ignore_patterns(".*", "__pycache__", "tests", "benchmark"))
             for name in ("cargo", "rustup", "git"):
-                (tools / name).write_text("#!/bin/sh\nexit 7\n")
-                (tools / name).chmod(0o755)
+                tests.program(tools / name, "import sys; sys.exit(7)")
             result = subprocess.run([sys.executable, copy / "orchestra", "build"], capture_output=True, text=True,
-                                    env=dict(os.environ, PATH=f"{tools}:/usr/bin:/bin", HOME=str(home)))
+                                    env={**os.environ, **tests.home(home), "PATH": str(tools)})
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertRegex(result.stderr, r"^Hata  .*exit status 7")
 
@@ -307,7 +309,7 @@ class NativeLauncherTests(unittest.TestCase):
         calls = []
         with (
             patch.dict(launcher["launch"].__globals__, start_background_update=lambda: calls.append(True)),
-            patch("os.execv") as execute,
+            patch("core.system.become") as become,
             patch.object(Path, "is_file", return_value=True),
             patch.object(sys.stdin, "isatty", return_value=True),
             patch.object(sys.stdout, "isatty", return_value=True),
@@ -317,7 +319,7 @@ class NativeLauncherTests(unittest.TestCase):
             for skipped_args in (["--version"], ["--help"]):
                 launcher["launch"](skipped_args)
             self.assertEqual(len(calls), 1)
-            self.assertEqual(execute.call_count, 3)
+            self.assertEqual(become.call_count, 3)
 
     def test_build_cleans_up_temp_source_and_target_after_install(self):
         build = runpy.run_path(str(LAUNCHER))["build"]
@@ -345,7 +347,7 @@ class NativeLauncherTests(unittest.TestCase):
                     BINARY=binary,
                     rust_cargo=lambda: "cargo",
                     apply_patch=lambda git, source: None,
-                    script_host=fetch_host,
+                    official_program=fetch_program,
                 ),
                 patch("shutil.which", return_value="git"),
                 patch.dict(os.environ, {}, clear=True),
@@ -382,7 +384,7 @@ class NativeLauncherTests(unittest.TestCase):
                     BINARY=binary,
                     rust_cargo=lambda: "cargo",
                     apply_patch=lambda git, source: None,
-                    script_host=fetch_host,
+                    official_program=fetch_program,
                 ),
                 patch("shutil.which", return_value="git"),
                 patch.dict(os.environ, {"ORCHESTRA_KEEP_BUILD_CACHE": "1"}, clear=True),
