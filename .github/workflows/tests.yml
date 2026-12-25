@@ -42,12 +42,14 @@ jobs:
         with:
           python-version: "3.13"
       - name: python .github/panel.py ${{ matrix.task }}
-        run: |  # The drive of the checkout is too small for the build.
+        run: |  # The drive of the checkout is too small for the build, and the other one needs room.
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue C:/Android, C:/hostedtoolcache/windows/CodeQL
           git clone -q . C:/o
           cd C:/o
           python .github/panel.py ${{ matrix.task }}
         env:
           BEFORE: ${{ github.event.before }}
+          CARGO_INCREMENTAL: "0"  # Takes gigabytes, and nothing is compiled twice here.
       - uses: actions/upload-artifact@v4
         if: matrix.task == 'build'
         with:

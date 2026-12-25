@@ -361,6 +361,12 @@ def patched_source(tag=None):
         workspace = source / "codex-rs"
         cargo_env = os.environ.copy()
         apply_fast_build_defaults(cargo_env)
+        if system.WINDOWS:
+            # Cargo accepts long paths only if a settings file of Git allows them. The user's own file stays as it is.
+            settings = BUILD / "git" / "config"
+            settings.parent.mkdir(exist_ok=True)
+            settings.write_text("[core]\nlongpaths = true\n", encoding="utf-8")
+            cargo_env["XDG_CONFIG_HOME"] = str(BUILD)
         if lockfile_needs_refresh(workspace / "Cargo.lock", tag):
             # Upstream release tags bump workspace versions without updating Cargo.lock.
             subprocess.run([cargo, "update", "--workspace"], cwd=workspace, env=cargo_env, check=True)
@@ -369,6 +375,8 @@ def patched_source(tag=None):
 
 def run_panel_tests():
     with patched_source() as (_, cargo, cargo_env, workspace):
+        # The test of a side chat needs more than the usual 2 MB on Windows.
+        cargo_env.setdefault("RUST_MIN_STACK", str(8 * 1024 ** 2))
         subprocess.run(
             [cargo, "test", "--locked", "--target-dir", BUILD / "target", "-p", "codex-tui", "--lib", "orchestra"],
             cwd=workspace, env=cargo_env, check=True,

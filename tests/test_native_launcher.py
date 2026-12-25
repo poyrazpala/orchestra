@@ -227,6 +227,10 @@ class NativeLauncherTests(unittest.TestCase):
             self.assertEqual(captured_env.get("CARGO_PROFILE_RELEASE_DEBUG"), "0")
             self.assertEqual(captured_env.get("CARGO_PROFILE_RELEASE_STRIP"), "symbols")
             self.assertEqual(captured_env.get("CARGO_INCREMENTAL"), "1")
+            if tests.WINDOWS:
+                settings = Path(captured_env["XDG_CONFIG_HOME"], "git", "config")
+                longpaths = subprocess.run(["git", "config", "--file", settings, "core.longpaths"], capture_output=True, text=True)
+                self.assertEqual(longpaths.stdout, "true\n")
             self.assertEqual(binary.read_bytes(), b"fast built codex")
 
     def test_low_memory_mac_caps_parallel_cargo_jobs_at_four(self):
