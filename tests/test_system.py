@@ -114,5 +114,34 @@ class Files(SystemCase):
         self.assertFalse(source.exists())
 
 
+class CodePage(SystemCase):
+    """The programs write UTF-8 even where the system would choose something else, as Windows does in a pipe."""
+
+    def test_turkish_text_survives(self):
+        environment = {**os.environ, "PYTHONIOENCODING": "cp1252"}
+        name = "çalışma ığüş ✓"
+        folder = self.folder / name
+        folder.mkdir()
+        plan = folder / "plan.json"
+        plan.write_text(json.dumps({"tasks": [{"id": "a", "provider": "codex", "model": "m", "prompt": "ş ✓"}]},
+                                   ensure_ascii=False), encoding="utf-8")
+        result = subprocess.run([sys.executable, ROOT / "orchestra", "run", plan, "--dry-run"], env=environment, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"Çalışma dizini  {folder}", result.stdout.decode("utf-8"))
+
+    def test_hook_reads_and_writes_what_the_chat_uses(self):
+        environment = {**os.environ, **tests.home(self.folder), "PYTHONIOENCODING": "cp1252", "CLAUDE_CODE_ENTRYPOINT": "cli"}
+        environment.pop("ORCHESTRA_HOME")
+        for role, provider in (("chief", "codex"), ("testing", "codex")):
+            subprocess.run([sys.executable, ROOT / "orchestra", "roles", "set", role, provider, "m", "--host", "claude"],
+                           env=environment, check=True, capture_output=True)
+        event = {"session_id": "c", "transcript_path": "", "hook_event_name": "UserPromptSubmit", "prompt": "şöyle ✓"}
+        result = subprocess.run([sys.executable, "-I", "-S", ROOT / "hooks/claude_hook.py"], env=environment, capture_output=True,
+                                input=json.dumps(event, ensure_ascii=False).encode())
+        self.assertIn("Chief'i ayrı bir oturumda", json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"])
+        waiting = self.folder / ".orchestra/chats/claude/c/messages.jsonl"
+        self.assertEqual(json.loads(waiting.read_text(encoding="utf-8")), "şöyle ✓")
+
+
 if __name__ == "__main__":
     unittest.main()

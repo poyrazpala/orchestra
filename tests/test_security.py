@@ -83,8 +83,8 @@ class SourceRules(unittest.TestCase):
                 modules = ([alias.name for alias in node.names] if isinstance(node, ast.Import)
                            else [node.module] if isinstance(node, ast.ImportFrom) and not node.level else [])
                 found |= {(name, module) for module in modules if module.split(".")[0] not in allowed}
-        # The job objects of Windows.
-        self.assertEqual(found, {("core/system.py", "ctypes")})
+        # The job objects and the short file names of Windows.
+        self.assertEqual(found, {("core/system.py", "ctypes"), ("hooks/agy_hook.py", "ctypes")})
 
     def test_no_command_passes_through_a_shell(self):
         for name, tree in CODE.items():

@@ -17,7 +17,8 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))  # Isolated Python looks for modules nowhere else.
 
-from hooks.agy_hook import agent_name, chat_folder, chief_rules, orchestra_home, roster, write_json
+from hooks.agy_hook import (QUOTES, WINDOWS, agent_name, chat_folder, chief_rules, orchestra_command, orchestra_home, roster,
+                            write_json)
 
 
 EVENTS = ("SessionStart", "UserPromptSubmit", "PostModelSwitch")
@@ -41,7 +42,7 @@ baştan sona sen yönetirsin. Alt ajanların aşağıda. Kullanıcı işin onlar
 {rules}
 - Bir role iş vermek için Bash ile şu komutu çalıştır: {command} agent ROL 'mesaj' --host claude
   {wait} Dosya değiştirecek, komut veya test çalıştıracak ya da görsel üretecek işte --write, rolün önceki işiyle \
-ilgisi olmayan yeni işte --new ekle. Mesajda ' yerine ’ yaz. Yalnızca okuyan ajanlar aynı anda çalışabilir; --write \
+ilgisi olmayan yeni işte --new ekle. {quotes} Yalnızca okuyan ajanlar aynı anda çalışabilir; --write \
 alan ajan çalışırken başka ajan başlatma ve dosyalara dokunma. Bu roller için Agent aracını kullanma."""
 MESSENGER = """Orchestra açık ve bu sohbetin Chief'i ayrı bir oturumda çalışıyor: {chief}. Sen yalnızca aracısın. \
 Kullanıcının mesajı iletilmek üzere kaydedildi. Şu komut onu Chief'e iletir ve yanıtını yazar:
@@ -60,6 +61,9 @@ RELAY = (
     "durum satırlarını gösterme."
 )
 NEXT_MESSAGE = "Bu mesaj da kaydedildi. Chief'e ilet ve yanıtını olduğu gibi göster: {command} chief --host claude"
+
+
+IF_THERE = "import os, runpy, sys; os.path.isfile(sys.argv[1]) and runpy.run_path(sys.argv[1], run_name='__main__')"
 
 
 def profile_path():
@@ -89,10 +93,10 @@ def read_settings():
 def _script(handler):
     """The file that a hook starts, if it is this one or a copy of it in another checkout."""
     try:
-        words = shlex.split(handler["command"])
+        words = handler["args"] if "args" in handler else shlex.split(handler["command"])
+        return next((Path(word) for word in words if Path(word).parts[-2:] == ("hooks", "claude_hook.py")), None)
     except (ValueError, LookupError, TypeError):
         return None
-    return next((Path(word) for word in words if word.endswith("/hooks/claude_hook.py")), None)
 
 
 def is_installed():
@@ -123,8 +127,12 @@ def _without_own(hooks):
 def install():
     settings = read_settings()
     # Claude Code would hold back every message if the hook ended with code 2, as Python does without its file.
-    command = shlex.join(["python3", "-I", "-S", str(Path(__file__).resolve())]) + " || true"
-    entry = {"hooks": [{"type": "command", "command": command, "timeout": 10}]}
+    script = str(Path(__file__).resolve())
+    if WINDOWS:  # Started without a shell, because that is Git Bash on one computer and PowerShell on another.
+        start = {"command": sys.executable, "args": ["-I", "-S", "-c", IF_THERE, script]}
+    else:
+        start = {"command": shlex.join(["python3", "-I", "-S", script]) + " || true"}
+    entry = {"hooks": [{"type": "command", **start, "timeout": 10}]}
     hooks = _without_own(settings.get("hooks", {}))
     write_json(hooks_path(), {**settings, "hooks": {**hooks, **{event: [*hooks.get(event, []), entry] for event in EVENTS}}})
 
@@ -169,11 +177,11 @@ def chat_model(event, state):
 def lead(roles, event, state, folder, request=None):
     """Tell the chat once that it is the Chief, or have it pass every message on to the Chief's own session."""
     chief = roles.get("chief") or roles.get("chef")
-    command = shlex.quote(str(ROOT / "orchestra"))
+    command = orchestra_command()
     model = chat_model(event, state)
     here = not chief or (chief["provider"] == "claude" and (not model or same_model(chief["model"], model)))
     if here:
-        text = CHIEF.format(agents=roster(roles), rules=chief_rules(), command=command, wait=WAIT)
+        text = CHIEF.format(agents=roster(roles), rules=chief_rules(), command=command, wait=WAIT, quotes=QUOTES)
     else:
         text = MESSENGER.format(chief=agent_name(chief), command=command, wait=WAIT)
         if request:
@@ -234,7 +242,7 @@ def answer(event):
 
 if __name__ == "__main__":
     try:
-        result = answer(json.load(sys.stdin))
+        result = answer(json.loads(sys.stdin.buffer.read()))
     except Exception:
         result = {}
-    print(json.dumps(result, ensure_ascii=False))
+    print(json.dumps(result))  # Plain ASCII, whatever the code page is.

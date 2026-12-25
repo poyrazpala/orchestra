@@ -15,9 +15,11 @@ import re
 import shlex
 import sys
 from tempfile import NamedTemporaryFile
+import time
 
 
 ROOT = Path(__file__).resolve().parents[1]
+WINDOWS = os.name == "nt"
 NAME = "orchestra-model-pause"
 # Antigravity adds this sentence below the user's message. A new chat starts with "from None to".
 SWITCH = re.compile(r"The user changed setting `Model Selection` from (?!None to )")
@@ -39,7 +41,7 @@ baştan sona sen yönetirsin. Alt ajanların (modellerini kullanıcı seçti):
 {rules}
 - Bir role iş vermek için şu komutu çalıştır: {command} agent ROL 'mesaj' --host antigravity
   {outside} Dosya değiştirecek, komut veya test çalıştıracak ya da görsel üretecek işte --write, rolün önceki işiyle \
-ilgisi olmayan yeni işte --new ekle. Mesajda ' yerine ’ yaz. İş dakikalar sürebilir: komut bitene kadar bekle ve aynı \
+ilgisi olmayan yeni işte --new ekle. {quotes} İş dakikalar sürebilir: komut bitene kadar bekle ve aynı \
 mesajı ikinci kez gönderme. Bu roller için invoke_subagent kullanma."""
 MESSENGER = """Orchestra açık ve bu sohbetin Chief'i ayrı bir oturumda çalışıyor: {chief}. Sen yalnızca aracısın. \
 Kullanıcının mesajı iletilmek üzere kaydedildi. Şu komut onu Chief'e iletir ve yanıtını yazar:
@@ -54,6 +56,28 @@ başlayan durum satırlarını gösterme. Hata çıkarsa hatayı göster. İşi 
 # Its sandbox lets no provider through, and a first try inside it would cost a model call.
 OUTSIDE = "Komutu tek başına ve sandbox dışında çalıştır (BypassSandbox true)."
 NEXT_MESSAGE = "Bu mesaj da kaydedildi. Chief'e ilet ve yanıtını olduğu gibi göster: {command} chief --host antigravity"
+
+
+# PowerShell before version 7.3 loses a " inside a message.
+QUOTES = "Mesajda ' yerine ’" + (' ve " yerine ”' if WINDOWS else "") + " yaz."
+
+
+def bare(path):
+    """A path on Windows that cmd.exe, PowerShell and Git Bash read without quotes, each of which treats them differently."""
+    plain = r"[\w:\\.~-]+"
+    if not re.fullmatch(plain, str(path)):
+        import ctypes
+        short = ctypes.create_unicode_buffer(32768)
+        if ctypes.windll.kernel32.GetShortPathNameW(str(path), short, len(short)):
+            path = short.value
+    return str(path) if re.fullmatch(plain, str(path)) else f'"{path}"'
+
+
+def orchestra_command():
+    """How a chat starts `orchestra`. On Windows without its .cmd file, because cmd.exe would take a message apart."""
+    if not WINDOWS:
+        return shlex.quote(str(ROOT / "orchestra"))
+    return f"{bare(sys.executable)} {bare(ROOT / 'orchestra')}".replace("\\", "/")
 
 
 def orchestra_home():
@@ -113,6 +137,16 @@ def chat_runs(chief):
     return words[0] == words[1] and (versions[0] == versions[1] or not all(versions))
 
 
+def replace(source, target):
+    """Windows refuses this for the moment in which another program reads the file."""
+    for _ in range(20 if WINDOWS else 0):
+        try:
+            return source.replace(target)
+        except PermissionError:
+            time.sleep(0.05)
+    return source.replace(target)
+
+
 def write_json(path, data):
     path = Path(os.path.realpath(path))  # A link, for example into a dotfiles folder, stays a link.
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -121,7 +155,7 @@ def write_json(path, data):
         try:
             handle.write(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
             handle.close()
-            temporary.replace(path)
+            replace(temporary, path)
         finally:
             temporary.unlink(missing_ok=True)
 
@@ -146,10 +180,10 @@ def newest_message(transcript):
 def lead(roles, event, transcript, request):
     """Tell the chat once that it is the Chief, or have it pass every message on to the Chief's own session."""
     chief = roles.get("chief") or roles.get("chef")
-    command = shlex.quote(str(ROOT / "orchestra"))
+    command = orchestra_command()
     here = not chief or (chief["provider"] == "antigravity" and chat_runs(chief))
     if here:
-        text = CHIEF.format(agents=roster(roles), rules=chief_rules(), command=command, outside=OUTSIDE)
+        text = CHIEF.format(agents=roster(roles), rules=chief_rules(), command=command, outside=OUTSIDE, quotes=QUOTES)
     else:
         text = MESSENGER.format(chief=agent_name(chief), command=command, outside=OUTSIDE)
         folder = chat_folder("antigravity", event["conversationId"])
@@ -211,14 +245,18 @@ def read_hooks():
 def is_installed():
     try:
         command = read_hooks()[NAME]["PreInvocation"][0]["command"]
-        return Path(shlex.split(command)[-1]).is_file()
+        script = command.rpartition(" -S ")[2].strip('"') if WINDOWS else shlex.split(command)[-1]
+        return Path(script).is_file()
     except (OSError, ValueError, LookupError, TypeError):
         return False
 
 
 def install():
     # -I and -S keep modules in the current folder and site packages out, and start faster.
-    command = shlex.join(["python3", "-I", "-S", str(Path(__file__).resolve())])
+    script = Path(__file__).resolve()
+    # Antigravity runs it in cmd.exe on Windows, where `python3` may only open the Microsoft Store.
+    command = (f"{bare(sys.executable)} -I -S {bare(script)}" if WINDOWS
+               else shlex.join(["python3", "-I", "-S", str(script)]))
     entry = {"PreInvocation": [{"type": "command", "command": command, "timeout": 10}]}
     write_json(hooks_path(), {**read_hooks(), NAME: entry})
 
@@ -235,7 +273,7 @@ def remove():
 
 if __name__ == "__main__":
     try:
-        result = answer(json.load(sys.stdin))
+        result = answer(json.loads(sys.stdin.buffer.read()))
     except Exception:
         result = {}
-    print(json.dumps(result, ensure_ascii=False))
+    print(json.dumps(result))  # Plain ASCII, whatever the code page is.
