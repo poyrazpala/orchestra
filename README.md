@@ -217,20 +217,21 @@ The Claude aliases stood for Opus 5.6, Sonnet 5.6, and Haiku 5.5. Three finalist
 | --- | --- | --- | --- | --- |
 | `chief` | `opus` `xhigh`<br>100%, 14 s | `opus` `low`<br>100%, 11 s | `gemini-4-hydrogen-low`<br>100%, 15 s | `gpt-6.1-terra` `low`<br>100%, 17 s |
 | `reasoning` | `opus` `medium`<br>100%, 31 s | `sonnet` `low`<br>94%, 29 s | `gemini-helium-low`<br>88%, 25 s | `gpt-6-sol` `low`<br>88%, 64 s |
-| `execution` | `sonnet` `medium`<br>100%, 24 s | – | `gemini-4-carbon-low`<br>100%, 22 s | – |
+| `execution` | `sonnet` `medium`<br>100%, 24 s | – | `gemini-4-carbon-low`<br>100%, 22 s | `gpt-6.3-astra` `medium`<br>100%, 33 s |
 | `debugging` | `opus` `medium`<br>100%, 49 s | `sonnet` `medium`<br>100%, 49 s | `gemini-4-carbon-low`<br>97%, 37 s | `gpt-6.2-sol` `low`<br>94%, 49 s |
-| `testing` | `opus` `medium`<br>96%, 37 s | – | `gemini-helium-low`<br>88%, 20 s | – |
+| `testing` | `opus` `medium`<br>96%, 37 s | – | `gemini-helium-low`<br>88%, 20 s | `gpt-6.3-astra` `medium`<br>75%, 34 s |
 
 - The benchmark has no tasks for `research`, `image_generation`, and `computer_use`.
 - `opus` `medium` passed every check in reasoning and debugging and was the best in testing. For the `chief`, `opus` `low` was just as correct and a little faster; `xhigh` is the suggestion because the Chief also judges the work of the others, which no task here measures.
 - `gemini-4-carbon-low` was the most accurate Gemini model in reasoning too (94%), but it took 193 seconds per task.
-- **No GPT model is suggested for `execution` and `testing`.** The finalists there are light Luna models, because the matrix picks them by speed and tokens once the answers are correct. Only `gpt-5.6-luna` `max` solved both execution tasks every time, and it took five minutes for each. The stronger GPT models have not done the hard tasks.
+- The GPT finalists for `execution` and `testing` were light Luna models, because the matrix picks by speed and tokens once the answers are correct. So `gpt-6.3-astra` and `gpt-6.2-sol` with `medium` did the hard tasks of `execution`, `debugging`, and `testing` as well. Both solved the execution tasks every time.
+- **`testing` is the weakest role of GPT.** `gpt-6.3-astra` found every mistake in three of its four answers. The fourth broke the limit of 70 lines and counts as 0%, and so did two answers of `gpt-6.2-sol`.
 - Four answers per row are few. Small differences between two models mean nothing.
 
-The score is 60% correct answers, 20% time, and 20% output tokens. The hard tasks count for 70% of each part and the easy questions of the matrix for 30%. Time and tokens are measured against the best finalist of the same role and provider, so **do not compare scores between the providers**. Two things were not equal: Codex could run commands in the easy questions, not in the hard tasks, and the calls to Codex and Antigravity also carried the global instructions of the computer they ran on.
+The score is 60% correct answers, 20% time, and 20% output tokens. The hard tasks count for 70% of each part and the easy questions of the matrix for 30%, which are 15 per role for a finalist and three for the two added GPT models. Time and tokens are measured against the best model of the same role and provider, so **do not compare scores between the providers**. Two things were not equal between the providers: Codex could run commands in the easy questions, not in the hard tasks, and the calls to Codex and Antigravity also carried the global instructions of the computer they ran on.
 
 <details>
-<summary>Score sheet of the Claude finalists</summary>
+<summary>Score sheet of the Claude models</summary>
 
 | Role | Model | Easy | Hard | Time | Output tokens | Score |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
@@ -253,7 +254,7 @@ The score is 60% correct answers, 20% time, and 20% output tokens. The hard task
 </details>
 
 <details>
-<summary>Score sheet of the Gemini finalists</summary>
+<summary>Score sheet of the Gemini models</summary>
 
 | Role | Model | Easy | Hard | Time | Output tokens | Score |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
@@ -276,7 +277,7 @@ The score is 60% correct answers, 20% time, and 20% output tokens. The hard task
 </details>
 
 <details>
-<summary>Score sheet of the GPT finalists</summary>
+<summary>Score sheet of the GPT models</summary>
 
 | Role | Model | Easy | Hard | Time | Output tokens | Score |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
@@ -286,14 +287,20 @@ The score is 60% correct answers, 20% time, and 20% output tokens. The hard task
 | `reasoning` | `gpt-6-sol` `low` | 100% | 88% | 64 s | 3378 | 74 |
 | `reasoning` | `gpt-5.6-luna` `high` | 93% | 81% | 332 s | 18282 | 62 |
 | `reasoning` | `gpt-6.1-terra` `low` | 100% | 12% | 24 s | 521 | 58 |
-| `execution` | `gpt-6-luna` `low` | 60% | 84% | 28 s | 1366 | 86 |
-| `execution` | `gpt-6-luna` `medium` | 60% | 78% | 29 s | 1443 | 82 |
+| `execution` | `gpt-6.3-astra` `medium` | 100% | 100% | 33 s | 1258 | 91 |
+| `execution` | `gpt-6.2-sol` `medium` | 100% | 100% | 40 s | 1550 | 87 |
+| `execution` | `gpt-6-luna` `low` | 60% | 84% | 28 s | 1366 | 85 |
+| `execution` | `gpt-6-luna` `medium` | 60% | 78% | 29 s | 1443 | 81 |
 | `execution` | `gpt-5.6-luna` `max` | 87% | 100% | 298 s | 16406 | 64 |
-| `debugging` | `gpt-6.2-sol` `low` | 100% | 94% | 49 s | 2280 | 96 |
-| `debugging` | `gpt-6-sol` `low` | 100% | 91% | 47 s | 2425 | 94 |
-| `debugging` | `gpt-5.6-luna` `low` | 87% | 77% | 47 s | 2455 | 84 |
+| `debugging` | `gpt-6.2-sol` `low` | 100% | 94% | 49 s | 2280 | 93 |
+| `debugging` | `gpt-6-sol` `low` | 100% | 91% | 47 s | 2425 | 92 |
+| `debugging` | `gpt-6.3-astra` `medium` | 100% | 97% | 73 s | 3330 | 88 |
+| `debugging` | `gpt-5.6-luna` `low` | 87% | 77% | 47 s | 2455 | 82 |
+| `debugging` | `gpt-6.2-sol` `medium` | 100% | 93% | 78 s | 3621 | 81 |
 | `testing` | `gpt-6-luna` `low` | 73% | 39% | 15 s | 673 | 69 |
+| `testing` | `gpt-6.3-astra` `medium` | 100% | 75% | 34 s | 1264 | 69 |
 | `testing` | `gpt-6-luna` `medium` | 73% | 24% | 15 s | 684 | 60 |
+| `testing` | `gpt-6.2-sol` `medium` | 100% | 50% | 41 s | 1839 | 54 |
 | `testing` | `gpt-5.6-luna` `low` | 100% | 24% | 31 s | 1575 | 48 |
 
 </details>
