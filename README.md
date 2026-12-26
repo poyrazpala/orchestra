@@ -118,7 +118,7 @@ Whether agents may work without a question is your decision, so Orchestra never 
 
 ### Persistent Role Models & Provider Scope
 
-Choose a role, then pick a provider, model, and effort level. Model catalogs are read live from the installed `codex`, `agy`, and `opencode` CLIs. Claude Code has no such list, so its models are the aliases `fable`, `opus`, `sonnet`, and `haiku`, which always stand for the newest version:
+Choose a role, then pick a provider, model, and effort level. Model catalogs are read live from the installed CLIs. The Claude models are the aliases `fable`, `opus`, `sonnet`, and `haiku`, which always stand for the newest version. The list and the table of roles say which one that is, for example `opus` (Opus 5.6):
 
 | Provider | CLI | Supported Roles | Notes |
 | --- | --- | --- | --- |

@@ -34,8 +34,8 @@ _cancelled = False
 # Each tool prints the id in its first JSON line. Text from a model has escaped quotes and cannot match.
 _SESSION_KEYS = {"codex": "thread_id", "agy": "conversation_id", "opencode": "sessionID", "claude": "session_id"}
 
-# An alias stands for the newest version of a model. Claude Code has no command that lists them, takes full ids
-# too, and lowers an effort that a model does not have.
+# An alias stands for the newest version of a model. Claude Code takes full ids too, and lowers an effort that a
+# model does not have.
 CLAUDE_MODELS = ("fable", "opus", "sonnet", "haiku")
 CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 _CLAUDE_COMMAND_TIMEOUT = 30 * 60 * 1000
@@ -303,6 +303,26 @@ def _opencode_model_ids(catalogue: str) -> list[str]:
     return list(dict.fromkeys(entries))
 
 
+def claude_names() -> dict[str, str]:
+    """What Claude Code calls each model today, such as {"opus": "Opus 5.6"}. Empty when it does not say.
+
+    No command lists them, but the greeting of its SDK protocol does. It holds no prompt, so no model runs.
+    """
+    greeting = json.dumps({"type": "control_request", "request_id": "models", "request": {"subtype": "initialize"}})
+    try:
+        result = _invoke([_executable("claude"), "-p", "--restricted", "--strict-mcp-config", "--no-session-persistence",
+                          "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"],
+                         prompt=greeting + "\n", timeout=CATALOG_TIMEOUT)
+    except RuntimeError:
+        return {}
+    answer = next((event for event in _json_events(result.stdout) if event.get("type") == "control_response"), {})
+    try:
+        return {str(row["value"]): row["displayName"] for row in answer["response"]["response"]["models"]
+                if isinstance(row["displayName"], str)}
+    except (KeyError, TypeError):
+        return {}
+
+
 def list_models(provider: str) -> str:
     if provider == "codex":
         title, models = _codex_catalog()
@@ -318,10 +338,11 @@ def list_models(provider: str) -> str:
     if provider == "opencode":
         return _opencode_models(_executable(provider))
     if provider == "claude":
-        _executable(provider)
-        efforts = ", ".join(CLAUDE_EFFORTS)
-        return "\n".join(["Claude Code modelleri (her ad en yeni sürümü seçer, claude-... biçiminde tam kimlik de yazılabilir)",
-                          *(f"{model} ({efforts})" for model in CLAUDE_MODELS)])
+        lines = ["Claude Code modelleri (her ad en yeni sürümü seçer, claude-... biçiminde tam kimlik de yazılabilir)"]
+        for option in model_options(provider):
+            version = f" = {option['name']}" if "name" in option else ""
+            lines.append(f"{option['model']}{version} ({', '.join(option['efforts'])})")
+        return "\n".join(lines)
     raise RuntimeError(f"Bilinmeyen sağlayıcı: {provider}")
 
 
@@ -349,7 +370,9 @@ def model_options(provider: str) -> list[dict]:
         return models
     if provider == "claude":
         _executable(provider)
-        return [{"model": model, "efforts": list(CLAUDE_EFFORTS)} for model in CLAUDE_MODELS]
+        names = claude_names()
+        return [{"model": model, "efforts": list(CLAUDE_EFFORTS), **({"name": names[model]} if model in names else {})}
+                for model in CLAUDE_MODELS]
     raise RuntimeError(f"Bilinmeyen sağlayıcı: {provider}")
 
 

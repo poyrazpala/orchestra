@@ -100,6 +100,7 @@ class TerminalCase(unittest.TestCase):
         )
         for name in ("codex", "agy", "opencode"):
             tests.program(self.workspace / name, FAKE)
+        tests.program(self.workspace / "claude", tests.CLAUDE)
         (self.workspace / "allowed.txt").write_text("authorized")
         (self.workspace / "private.txt").write_text("private")
 
@@ -516,6 +517,7 @@ class TerminalFlow(TerminalCase):
         for role in ("chief", "execution", "research"):
             result = self.invoke("roles", "set", role, "claude", "opus", "--effort", "xhigh")
             self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(f"`{role}` | `claude` | `opus` (Opus 5.6) | `xhigh` |", result.stdout)
         for role in ("image_generation", "computer_use"):
             with self.subTest(role=role):
                 self.assertIn("Claude kullanılamaz", self.invoke("roles", "set", role, "claude", "opus").stderr)
@@ -873,6 +875,17 @@ class RoleAndTaskRules(LoadedProgram):
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory)
             return self.orchestra.validate({"tasks": [task]}, workspace / "task.json")
+
+    def test_role_table_names_the_version_behind_a_claude_alias(self):
+        opus, own = {"provider": "claude", "model": "opus", "effort": "low"}, {"provider": "codex", "model": "opus"}
+        table = lambda **roles: self.orchestra.format_profile("claude", {"active": True, "paused_by": None, "roles": roles})
+        with patch.object(self.orchestra, "claude_names", return_value={"opus": "Opus 5.6"}):
+            text = table(testing=opus, reasoning=own, research={**opus, "model": "claude-new"})
+        self.assertIn("| `testing` | `claude` | `opus` (Opus 5.6) | `low` |", text)
+        self.assertIn("| `reasoning` | `codex` | `opus` | varsayılan |", text)
+        self.assertIn("| `research` | `claude` | `claude-new` | `low` |", text)
+        with patch.object(self.orchestra, "claude_names", side_effect=AssertionError("Claude Code is not needed")):
+            table(testing=own)
 
     def test_parse_role_models_accepts_chief_and_computer_use_for_codex_and_antigravity(self):
         for assignments in (

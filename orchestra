@@ -11,7 +11,7 @@ import sys
 from tempfile import NamedTemporaryFile, mkdtemp
 
 from core import agents, doctor, panel, system, usage
-from core.providers import Session, cancel, list_models, model_options, run_task
+from core.providers import Session, cancel, claude_names, list_models, model_options, run_task
 from hooks import agy_hook, claude_hook
 
 
@@ -157,6 +157,8 @@ def format_profile(host, state):
         "| # | Rol | Sağlayıcı | Model | Efor |",
         "| --- | --- | --- | --- | --- |",
     ]
+    # `opus` alone does not say which version runs.
+    names = claude_names() if any(selection["provider"] == "claude" for selection in state["roles"].values()) else {}
     for index, role in enumerate(ROLES, start=1):
         selection = state["roles"].get(role)
         if not selection:
@@ -168,9 +170,9 @@ def format_profile(host, state):
             effort = "—"
         else:
             effort = "varsayılan"
-        lines.append(
-            f"| {index} | `{role}` | `{selection['provider']}` | `{selection['model']}` | {effort} |"
-        )
+        version = names.get(selection["model"]) if selection["provider"] == "claude" else None
+        model = f"`{selection['model']}`" + (f" ({version})" if version else "")
+        lines.append(f"| {index} | `{role}` | `{selection['provider']}` | {model} | {effort} |")
     return "\n".join(lines)
 
 

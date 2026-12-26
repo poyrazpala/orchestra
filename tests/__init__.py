@@ -71,6 +71,13 @@ def program(path, source):
     return path
 
 
+# Claude Code as far as `orchestra roles` needs it: it greets with its models and answers no prompt.
+CLAUDE = '''import json, sys
+assert "stream-json" in sys.argv and json.loads(sys.stdin.read())["request"] == {"subtype": "initialize"}
+print(json.dumps({"type": "control_response", "response": {"response": {"models": [{"value": "opus", "displayName": "Opus 5.6"}]}}}))
+'''
+
+
 def home(folder):
     """The variables that make a folder the home of a program."""
     return {"HOME": str(folder), "USERPROFILE": str(folder)}

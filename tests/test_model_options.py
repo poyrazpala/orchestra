@@ -67,12 +67,33 @@ class ModelOptionsTests(unittest.TestCase):
                 {"model": "Orchestrator (Argon)", "efforts": []},
             ])
 
-    def test_claude_offers_its_aliases(self):
-        with patch("core.providers._executable", return_value="claude"):
+    def test_claude_says_which_version_an_alias_stands_for(self):
+        rows = [{"value": "default", "displayName": "Default"}, {"value": "opus", "displayName": "Opus 5.6"},
+                {"value": "claude-opus-5-5", "displayName": "Opus 5.5"}, {"value": "haiku", "displayName": None}]
+        greeting = {"type": "control_response", "response": {"response": {"models": rows}}}
+        result = CompletedProcess(["claude"], 0, 'no JSON\n{"type": "system"}\n' + json.dumps(greeting), "")
+        with patch("core.providers._executable", return_value="claude"), \
+                patch("core.providers._invoke", return_value=result) as invoke:
+            self.assertEqual(providers.claude_names(),
+                             {"default": "Default", "opus": "Opus 5.6", "claude-opus-5-5": "Opus 5.5"})
             options = providers.model_options("claude")
             self.assertEqual([option["model"] for option in options], ["fable", "opus", "sonnet", "haiku"])
-            self.assertEqual(options[1]["efforts"], ["low", "medium", "high", "xhigh", "max"])
-            self.assertIn("opus (low, medium", providers.list_models("claude"))
+            self.assertEqual(options[1], {"model": "opus", "efforts": ["low", "medium", "high", "xhigh", "max"],
+                                          "name": "Opus 5.6"})
+            self.assertIn("\nopus = Opus 5.6 (low, medium", providers.list_models("claude"))
+        self.assertEqual(json.loads(invoke.call_args.kwargs["prompt"])["request"], {"subtype": "initialize"})
+
+    def test_claude_offers_its_aliases_when_it_names_no_versions(self):
+        for output in ("", '{"type": "control_response", "response": {"error": "old"}}',
+                       '{"type": "control_response", "response": {"response": {"models": ["opus"]}}}'):
+            with patch("core.providers._executable", return_value="claude"), \
+                    patch("core.providers._invoke", return_value=CompletedProcess(["claude"], 1, output, "")):
+                self.assertEqual(providers.model_options("claude")[1],
+                                 {"model": "opus", "efforts": ["low", "medium", "high", "xhigh", "max"]})
+                self.assertIn("\nopus (low, medium", providers.list_models("claude"))
+        with patch("core.providers._executable", return_value="claude"), \
+                patch("core.providers._invoke", side_effect=RuntimeError("claude 30 saniye içinde yanıt vermedi.")):
+            self.assertEqual(providers.claude_names(), {})
         with patch("core.providers._executable", side_effect=RuntimeError("claude komutu bulunamadı.")), \
                 self.assertRaises(RuntimeError):
             providers.model_options("claude")

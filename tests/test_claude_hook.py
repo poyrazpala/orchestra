@@ -32,6 +32,9 @@ class HookCase(unittest.TestCase):
         self.chat = self.home / ".orchestra" / "chats" / "claude" / "chat-1"
         self.env = {**os.environ, **tests.home(self.home), "CLAUDE_CODE_ENTRYPOINT": "cli"}
         self.env.pop("ORCHESTRA_HOME")
+        (self.home / "bin").mkdir()
+        tests.program(self.home / "bin" / "claude", tests.CLAUDE)
+        self.env["PATH"] = f"{self.home / 'bin'}{os.pathsep}{self.env['PATH']}"
 
     def orchestra(self, *args, code=0):
         result = subprocess.run([sys.executable, str(ROOT / "orchestra"), *args, "--host", "claude"], env=self.env, text=True,
