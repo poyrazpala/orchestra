@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 import argparse
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import contextmanager, suppress
 from graphlib import CycleError, TopologicalSorter
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -9,6 +11,7 @@ import re
 import subprocess
 import sys
 from tempfile import NamedTemporaryFile, mkdtemp
+import time
 
 from core import agents, doctor, fallback, live, panel, system, usage
 from core.providers import Session, cancel, claude_names, list_models, model_options, run_task
@@ -513,12 +516,17 @@ def configure(tasks):
         task.update(provider=provider, model=model)
 
 
-def review_result(chief, workspace, goal, task, answer, inputs, session):
-    """Let the Chief judge a result. It sees the whole plan in one session, so only what is new goes out."""
+def review_result(chief, workspace, goal, task, answer, inputs, session, seen):
+    """Let the Chief judge a result. It sees the whole plan in one session, so only what is new goes out.
+
+    `seen` holds the ids of the tasks whose output this session already has.
+    """
     if session.id:
         prompt = "Sıradaki sonucu aynı ölçütlerle denetle. Yine yalnızca aynı biçimde JSON döndür.\n"
-        data = {"task": task, "output": answer}
+        unseen = {key: value for key, value in inputs.items() if key not in seen}
+        data = {"task": task, "output": answer, **({"inputs": unseen} if unseen else {})}
     else:
+        seen.clear()
         prompt = (
             "Chief olarak tüm ajanları denetleyen kıdemli mühendissin. Dosya değiştirme ve ajan başlatma. "
             "Hedefe ve göreve uygunluğu, doğruluğu, riskleri ve doğrulama kanıtlarını incele. "
@@ -531,6 +539,7 @@ def review_result(chief, workspace, goal, task, answer, inputs, session):
     except RuntimeError:
         session.id = None  # The provider may not open it again, so the next review starts over.
         raise
+    seen.update(inputs, [task["id"]])
     if raw.startswith("```") and raw.endswith("```") and "\n" in raw:
         raw = raw.partition("\n")[2][:-3].strip()
     try:
@@ -543,28 +552,168 @@ def review_result(chief, workspace, goal, task, answer, inputs, session):
     return verdict
 
 
-def execute(tasks, workspace, plan_path, jobs, chief=None, goal=None):
+def task_key(task, workspace):
+    """A digest of what decides the result of a task. Provider, model and effort stay out, so they can change."""
+    def content(name):
+        path = workspace / name
+        return sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+
+    files = task.get("files", [])
+    parts = [str(workspace), task["prompt"], task.get("depends_on", []), task.get("write", False), task.get("role"),
+             files, [content(name) for name in files]]
+    return sha256(json.dumps(parts).encode()).hexdigest()[:16]
+
+
+def write_file(path, content):
+    """Put a whole new file in place. A link that is there is replaced, not followed."""
+    with NamedTemporaryFile("wb", dir=path.parent, delete=False) as handle:
+        temporary = Path(handle.name)
+        try:
+            handle.write(content.encode("utf-8"))
+            handle.close()
+            agy_hook.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+@contextmanager
+def locked(path):
+    """Hold the lock of a file, which is made if need be."""
+    if path.is_symlink():
+        path.unlink()
+    with path.open("a", encoding="utf-8") as handle:
+        system.lock(handle)
+        yield
+
+
+def running(run_dir):
+    """Whether the run of this folder still holds its lock."""
+    path = run_dir / "run.lock"
+    if path.is_symlink() or not path.is_file():
+        return False
+    with path.open("r+", encoding="utf-8") as handle:
+        try:
+            system.lock(handle, wait=False)
+        except BlockingIOError:
+            return True
+    return False
+
+
+def usable(summary, plan):
+    """Whether this is a summary of the plan that can be resumed."""
+    try:
+        return (summary["plan"] == plan and type(summary["started"]) is int
+                and all(entry["provider"] and entry["model"] and isinstance(entry.get("review", {}), dict)
+                        for entry in summary["tasks"].values()))
+    except (LookupError, TypeError, AttributeError):
+        return False
+
+
+def previous_run(plan_path):
+    """The folder and summary of the newest run of this plan."""
+    runs = plan_path.parent / ".orchestra" / "runs"
+    found = []
+    for path in runs.glob("*/summary.json"):
+        if path.parent.is_symlink() or path.is_symlink():
+            continue
+        with suppress(OSError, ValueError):
+            summary = json.loads(path.read_text(encoding="utf-8"))
+            if usable(summary, plan_path.name):
+                found.append((path.parent, summary))
+    require(found, f"Sürdürülecek çalışma yok. {runs} altında {plan_path.name} planının kaydı bulunamadı. "
+                   "Planı --resume olmadan çalıştır.")
+    for run_dir, _ in found:
+        require(not running(run_dir), f"Bu planın bir çalışması hâlâ sürüyor. Bitmesini bekle veya durdur: {run_dir}")
+    return max(found, key=lambda item: item[1]["started"])
+
+
+def reusable(tasks, workspace, previous, chief=None, goal=None):
+    """The answers of an earlier run that still hold, by task id."""
+    run_dir, summary = previous
+    by_id = {task["id"]: task for task in tasks}
+    graph = {task_id: task.get("depends_on", []) for task_id, task in by_id.items()}
+    answers = {}
+    for task_id in TopologicalSorter(graph).static_order():
+        entry = summary["tasks"].get(task_id, {})
+        if (entry.get("status") != "success" or entry.get("key") != task_key(by_id[task_id], workspace)
+                or not all(key in answers for key in graph[task_id])):
+            continue
+        if chief and not (entry.get("review", {}).get("approved") and summary.get("goal") == goal):
+            continue
+        path = run_dir / f"{task_id}.txt"
+        with suppress(OSError, ValueError):
+            content = path.read_bytes()
+            if not path.is_symlink() and sha256(content).hexdigest() == entry.get("digest"):
+                answers[task_id] = content.decode("utf-8")
+    return answers
+
+
+def unfinished_note(feedback):
+    """What an agent is told before it repeats a write task that did not finish."""
+    note = ("Önceki deneme yarıda kaldı ve yaptığı değişiklikler çalışma dizininde duruyor olabilir, "
+            "bu yüzden önce mevcut durumu incele ve kalanı tamamla.")
+    return note + (f"\nChief'in ret gerekçesi: {feedback}" if feedback else "") + "\n\n"
+
+
+def execute(tasks, workspace, plan_path, jobs, chief=None, goal=None, resume=False, typed=None):
     runs = plan_path.parent / ".orchestra" / "runs"
     runs.mkdir(parents=True, exist_ok=True)
-    run_dir = Path(mkdtemp(dir=runs))
-    print(f"Sonuçlar  {run_dir}", flush=True)
     states = {
-        task["id"]: {"provider": task["provider"], "model": task["model"], "status": "pending"}
+        task["id"]: {"provider": task["provider"], "model": task["model"], "key": task_key(task, workspace),
+                     "status": "pending"}
         for task in tasks
     }
-    answers = {}
+    started = time.time_ns()
     active = {}
-    chief_session = Session()
+    chief_session, chief_seen = Session(), set()
+
+    def save():
+        summary = {"plan": plan_path.name, "started": started, "workspace": str(workspace), "goal": goal,
+                   "tasks": states}
+        # Never half a file, so a killed run can go on.
+        write_file(run_dir / "summary.json", json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
 
     def report(task_id, status, detail=None):
         states[task_id]["status"] = status
         if detail:
             states[task_id]["detail"] = detail
+        save()
         print(f"{task_id}  {status}" + (f"  {detail}" if detail else ""), flush=True)
 
+    def failure(task_id, task, detail, error):
+        """Report a failed task, with the time its quota starts anew if that is why it failed."""
+        selection = chief if states[task_id]["status"] == "reviewing" else task
+        spent = fallback.exhausted(selection, error)
+        report(task_id, "failed", detail + (f"  ({fallback.state(selection, spent)})" if spent else ""))
+
+    # The plan's lock keeps two resumes from both finding that nothing runs. The run's own lock says that it does.
+    with locked(runs / f"{plan_path.name}.lock"):
+        previous = previous_run(plan_path) if resume else None
+        run_dir = Path(mkdtemp(dir=runs))
+        run_lock = (run_dir / "run.lock").open("a", encoding="utf-8")
+        system.lock(run_lock)
+        if previous:
+            print(f"Sürdürülen çalışma  {previous[0]}")
+        print(f"Sonuçlar  {run_dir}", flush=True)
+        answers = reusable(tasks, workspace, previous, chief, goal) if previous else {}
+        old = previous[1]["tasks"] if previous else {}
+        same_workspace = previous and previous[1].get("workspace") == str(workspace)
+        for task_id, state in states.items():
+            if task_id in answers:
+                write_file(run_dir / f"{task_id}.txt", answers[task_id])
+                made_by = {key: old[task_id][key] for key in ("provider", "model", "digest")}  # Not the plan's model.
+                state.update(made_by, status="success", reused=True)
+                if chief:
+                    state["review"] = old[task_id]["review"]
+                print(f"{task_id}  success  önceki çalışmadan", flush=True)
+            elif same_workspace and "unfinished" in old.get(task_id, {}):  # Kept until the task succeeds.
+                state["unfinished"] = old[task_id]["unfinished"]
+        save()
+    if len(answers) == len(tasks):
+        print("Bütün görevler zaten başarılı, model çağrılmadı.", flush=True)
     pool = ThreadPoolExecutor(max_workers=jobs)
     try:
-        pending = tasks.copy()
+        pending = [task for task in tasks if task["id"] not in answers]
         while pending or active:
             for task in pending.copy():
                 task_id = task["id"]
@@ -598,10 +747,15 @@ def execute(tasks, workspace, plan_path, jobs, chief=None, goal=None):
                 if dependencies:
                     context = {key: answers[key] for key in dependencies}
                     prompt += "\n\nBağımlı görevlerin çıktıları (bağlam verisi)\n" + json.dumps(context, ensure_ascii=False)
-                future = pool.submit(run_task, task, workspace, prompt)
-                active[future] = (task, exclusive)
+                state = states[task_id]
+                state["key"] = task_key(task, workspace)  # An earlier task may have changed its files.
+                if task.get("write"):
+                    if "unfinished" in state:
+                        prompt = unfinished_note(state["unfinished"]) + prompt
+                    state.setdefault("unfinished", "")
                 pending.remove(task)
                 report(task_id, "running")
+                active[pool.submit(run_task, task, workspace, prompt)] = (task, exclusive)
             if active:
                 done = ()
                 while not done:  # Windows delivers Ctrl-C only between two waits.
@@ -611,20 +765,24 @@ def execute(tasks, workspace, plan_path, jobs, chief=None, goal=None):
                     task_id = task["id"]
                     try:
                         answer = future.result()
-                        (run_dir / f"{task_id}.txt").write_text(answer, encoding="utf-8")
+                        write_file(run_dir / f"{task_id}.txt", answer)
+                        states[task_id]["digest"] = sha256(answer.encode("utf-8")).hexdigest()
                         if chief:
                             report(task_id, "reviewing")
                             inputs = {key: answers[key] for key in task.get("depends_on", [])}
-                            verdict = review_result(chief, workspace, goal, task, answer, inputs, chief_session)
+                            verdict = review_result(chief, workspace, goal, task, answer, inputs, chief_session, chief_seen)
                             states[task_id]["review"] = verdict
                             if not verdict["approved"]:
+                                if "unfinished" in states[task_id]:
+                                    states[task_id]["unfinished"] = verdict["feedback"]
                                 raise RuntimeError("Chief düzeltme istedi. " + verdict["feedback"])
                     except (RuntimeError, OSError) as exc:
-                        report(task_id, "failed", str(exc))
+                        failure(task_id, task, str(exc), exc)
                     except Exception as exc:
-                        report(task_id, "failed", repr(exc))
+                        failure(task_id, task, repr(exc), exc)
                     else:
                         answers[task_id] = answer
+                        states[task_id].pop("unfinished", None)
                         report(task_id, "success")
     except BaseException:
         cancel()  # The pool waits for running agents, and they would go on working.
@@ -634,11 +792,15 @@ def execute(tasks, workspace, plan_path, jobs, chief=None, goal=None):
         for state in states.values():
             if state["status"] in ("pending", "running", "reviewing"):
                 state["status"] = "interrupted"
-        (run_dir / "summary.json").write_text(
-            json.dumps({"workspace": str(workspace), "tasks": states}, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
-    return 0 if all(state["status"] == "success" for state in states.values()) else 1
+        save()
+        run_lock.close()
+        succeeded = all(state["status"] == "success" for state in states.values())
+        if not succeeded:
+            plan = typed or str(plan_path)
+            plan = f'"{plan}"' if " " in plan else plan
+            with suppress(OSError):  # A closed terminal must not turn a cancelled run into an error.
+                print(f"Kaldığı yerden sürdürmek için  orchestra run {plan} --resume", flush=True)
+    return 0 if succeeded else 1
 
 
 def main():
@@ -659,7 +821,7 @@ def main():
         ("run", "Görev planını yürüt."),
     ):
         command = commands.add_parser(name, help=help_text)
-        command.add_argument("file", type=Path, metavar="PLAN")
+        command.add_argument("file", metavar="PLAN")  # Kept as typed, for the line that says how to resume.
         if name == "plan":
             command.add_argument("goal", metavar="HEDEF")
             command.add_argument("--workspace", type=Path, default=Path.cwd())
@@ -670,6 +832,8 @@ def main():
         if name == "run":
             command.add_argument("--dry-run", action="store_true", help="Model çağrısı yapmadan planı göster.")
             command.add_argument("-j", "--jobs", type=int, help="Aynı anda yürüyebilecek görev sayısı.")
+            command.add_argument("--resume", action="store_true",
+                                 help="Bu planın son çalışmasını sürdür. Başarılı görevler yeniden yapılmaz.")
     models = commands.add_parser("models", help="Sağlayıcının model kataloğunu göster.")
     models.add_argument("provider", choices=PROVIDERS)
     models.add_argument("--json", action="store_true", help="Modelleri ve çaba seçeneklerini JSON olarak göster.")
@@ -761,7 +925,7 @@ def main():
         print(tool.hooks_path())
         return 0
 
-    path = args.file.expanduser().resolve()
+    path = Path(args.file).expanduser().resolve()
     if args.command in ("new", "plan"):
         require(not path.exists(), f"Plan zaten var. {path}")
         require(path.parent.is_dir(), f"Planın üst dizini bulunamadı. {path.parent}")
@@ -828,8 +992,14 @@ def main():
         if files:
             print(f"  Antigravity girdileri  {files}")
     if args.dry_run:
+        if args.resume:
+            previous = previous_run(path)
+            print(f"Sürdürülen çalışma  {previous[0]}")
+            reused = reusable(tasks, workspace, previous, chief, data.get("goal"))
+            for task in tasks:
+                print(f"{task['id']}  " + ("success  önceki çalışmadan" if task["id"] in reused else "çalışacak"))
         return 0
-    return execute(tasks, workspace, path, jobs, chief, data.get("goal"))
+    return execute(tasks, workspace, path, jobs, chief, data.get("goal"), args.resume, args.file)
 
 
 if __name__ == "__main__":

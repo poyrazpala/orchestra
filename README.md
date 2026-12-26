@@ -25,7 +25,8 @@ Clone the repository and run the commands below from the repository root (Python
 - `plan` inspects the workspace read-only while breaking your goal into subtasks. It targets the current directory by default. Pass `--workspace DIR` to target another project. With `--role-models`, planner model precedence is `--model MODEL`, saved Codex `chief`, saved Codex `reasoning`, then `gpt-6.2-astra`. A saved Chief assignment is recorded in the plan's top-level `chief` field. Use `./orchestra new sample.json` to generate a starter plan.
 - `configure` interactively edits each task's provider and model (press Enter to keep the current value).
 - `run --dry-run` previews task routing, read/write mode, dependencies, and Antigravity file inputs without invoking any model.
-- `run` saves task outputs and a `summary.json` under `.orchestra/runs/` next to the plan file. Pressing Ctrl-C or closing the terminal stops every running agent and marks the unfinished tasks as `interrupted`. If the plan specifies a Chief, each task result waits for Chief approval before dependent tasks can start or the result can be delivered. A rejection marks the task as failed and blocks its dependents. Retrying requires a new run.
+- `run` saves task outputs and a `summary.json` under `.orchestra/runs/` next to the plan file. Pressing Ctrl-C or closing the terminal stops every running agent and marks the unfinished tasks as `interrupted`. If the plan specifies a Chief, each task result waits for Chief approval before dependent tasks can start or the result can be delivered. A rejection marks the task as failed and blocks its dependents.
+- `run --resume` goes on with the newest run of the same plan, also after a crash or a killed process. Successful tasks are not run again (see [Resuming a Run](#resuming-a-run)). Add `--dry-run` to see which tasks would run.
 
 ## Native `/orchestra` Command in Codex
 
@@ -509,6 +510,10 @@ The commands used to be `orkestra` and `codex-orchestra`, and the data was in `~
 A `computer_use` task can use Codex or Antigravity: Codex requires a successful call to the `cua_repl` MCP `js` tool and a verified `UI_OK` result, while Antigravity requires a `UI_OK` result verified in an interactive UI tool.
 
 Independent read-only tasks run up to 2 at a time by default; override concurrency with `-j N`. Tasks with `write: true` run exclusively.
+
+### Resuming a Run
+
+`orchestra run PLAN --resume` opens a new run folder and takes over every result that still holds. It refuses to start while a run of the plan is still going on. A result holds if the task succeeded, its workspace, `prompt`, `depends_on`, `write`, `role`, `files`, the content of those files and the saved answer are unchanged, and all of its dependencies are taken over too. With a Chief, the result also needs the Chief's approval and an unchanged `goal`. `provider`, `model` and `effort` do not count, so you can change the model of a failed task with `configure` and resume. A write task that did not finish is told to inspect the workspace first. A task that failed on a spent quota says when the quota starts anew. Orchestra does not wait or retry by itself, and `run` uses no fallback model. Runs made before `--resume` existed cannot be resumed.
 
 ## Tests
 

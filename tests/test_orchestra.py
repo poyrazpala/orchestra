@@ -15,6 +15,9 @@ import time
 import unittest
 from unittest.mock import patch
 
+from core import fallback
+from core.providers import ProviderError, Session
+
 
 CLI = Path(__file__).resolve().parents[1] / "orchestra"
 FAKE = '''import json, os, pathlib, sys
@@ -792,6 +795,7 @@ time.sleep(12)
             with self.subTest(signal=number.name):
                 self.assertEqual(process.wait(timeout=9), 130)
                 self.assertFalse(tests.is_running(agent))
+                self.assertIn("--resume", process.stdout.read())
         summaries = [json.loads(path.read_text())["tasks"] for path in self.workspace.glob(".orchestra/runs/*/summary.json")]
         self.assertEqual([[task["status"] for task in tasks.values()] for tasks in summaries],
                          [["interrupted", "interrupted"]] * len(numbers))
@@ -866,6 +870,364 @@ class RunResults(LoadedProgram):
                                    {"id": "third", "depends_on": ["second"]})
         self.assertEqual(code, "interrupted")
         self.assertEqual([task["status"] for task in tasks.values()], ["success", "interrupted", "interrupted"])
+
+
+class Resume(LoadedProgram):
+    """`run --resume` repeats only what an earlier run of the same plan did not finish."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.folder = Path(directory.name).resolve()
+        self.plan = self.folder / "task.json"
+        self.calls, self.prompts, self.broken, self.verdicts = [], {}, {}, {}
+        self.reviews, self.during = [], {}
+
+    def save(self, *tasks, **plan):
+        tasks = [{"provider": "codex", "model": "m", "prompt": "p", **task} for task in tasks]
+        self.plan.write_text(json.dumps({"tasks": tasks, **plan}), encoding="utf-8")
+
+    def agent(self, task, workspace, prompt, session=None):
+        if session:  # The Chief.
+            session.id = "chief"
+            self.reviews.append(json.loads(prompt[prompt.index("\n") + 1:]))
+            reviewed = json.loads(prompt[prompt.index("\n") + 1:])["task"]["id"]
+            return json.dumps({"approved": reviewed not in self.verdicts, "feedback": self.verdicts.get(reviewed, "ok")})
+        self.calls.append(task["id"])
+        self.prompts[task["id"]] = prompt
+        self.during.get(task["id"], lambda: None)()
+        if task["id"] in self.broken:
+            raise self.broken[task["id"]]
+        return task["id"] + " cevap"
+
+    def run_plan(self, *flags, plan=None):
+        """Run the command line and return its exit code and output."""
+        self.calls.clear()
+        output = io.StringIO()
+        argv = ["orchestra", "run", str(plan or self.plan), *flags]
+        with patch.object(self.orchestra, "run_task", self.agent), patch.object(sys, "argv", argv), \
+                contextlib.redirect_stdout(output):
+            code = self.orchestra.main()
+        return code, output.getvalue()
+
+    def resume(self):
+        code, output = self.run_plan("--resume")
+        self.assertEqual(code, 0, output)
+        return self.calls, output
+
+    def runs(self):
+        found = self.folder.glob(".orchestra/runs/*/summary.json")
+        return sorted(found, key=lambda path: path.stat().st_mtime_ns)
+
+    def newest(self):
+        return json.loads(self.runs()[-1].read_text(encoding="utf-8"))
+
+    def test_only_the_failed_task_and_its_dependents_run_again_even_twice(self):
+        self.save({"id": "a"}, {"id": "b", "depends_on": ["a"]}, {"id": "c", "depends_on": ["b"]})
+        self.broken = {"b": RuntimeError("bozuk")}
+        code, output = self.run_plan()
+        self.assertEqual(code, 1)
+        self.assertEqual(output.splitlines()[-1],
+                         f"Kaldığı yerden sürdürmek için  orchestra run {self.plan} --resume")
+        self.assertEqual(self.run_plan("--resume")[0], 1)
+        self.assertEqual(self.calls, ["b"])
+        self.broken = {}
+        self.save({"id": "a"}, {"id": "b", "depends_on": ["a"], "model": "other", "effort": "low"},
+                  {"id": "c", "depends_on": ["b"]})
+        calls, output = self.resume()
+        self.assertEqual(calls, ["b", "c"])
+        self.assertIn("a  success  önceki çalışmadan", output)
+        self.assertNotIn("--resume", output)
+        self.assertIn("a cevap", self.prompts["b"])
+        self.save({"id": "a", "model": "newer"}, {"id": "b", "depends_on": ["a"]}, {"id": "c", "depends_on": ["b"]})
+        self.assertEqual(self.resume()[0], [])
+        self.assertEqual(self.newest()["tasks"]["a"]["model"], "m")  # The one that gave the answer.
+        self.assertEqual(len(self.runs()), 4)
+        summary = self.newest()
+        self.assertEqual(summary["plan"], "task.json")
+        self.assertTrue(summary["tasks"]["a"]["reused"])
+        self.assertEqual((self.runs()[-1].parent / "a.txt").read_text(encoding="utf-8"), "a cevap")
+
+    def test_changed_inputs_run_again_together_with_their_dependents(self):
+        source = self.folder / "input.txt"
+        source.write_text("one")
+        (self.folder / "sub").mkdir()
+        (self.folder / "sub" / "input.txt").write_text("two")
+        task = {"id": "a", "provider": "antigravity", "model": "g", "files": ["input.txt"]}
+        rest = ({"id": "b", "depends_on": ["a"]}, {"id": "c"})
+        self.save(task, *rest)
+        self.run_plan()
+        source.write_text("two")
+        self.assertEqual(self.resume()[0], ["a", "b"])
+        self.save({**task, "prompt": "new"}, *rest)
+        self.assertEqual(self.resume()[0], ["a", "b"])
+        self.save({**task, "prompt": "new"}, {"id": "b", "depends_on": ["a", "c"]}, {"id": "c"})
+        self.assertEqual(self.resume()[0], ["b"])
+        self.save({**task, "prompt": "new"}, {"id": "b", "depends_on": ["a", "c"]}, {"id": "c"}, workspace="sub")
+        self.assertEqual(sorted(self.resume()[0]), ["a", "b", "c"])
+
+    def test_nothing_left_calls_no_model(self):
+        self.save({"id": "a"})
+        self.run_plan()
+        calls, output = self.resume()
+        self.assertEqual(calls, [])
+        self.assertIn("zaten başarılı", output)
+
+    def test_dry_run_shows_what_would_run(self):
+        self.save({"id": "a"}, {"id": "b"})
+        self.broken = {"b": RuntimeError("bozuk")}
+        self.run_plan()
+        code, output = self.run_plan("--resume", "--dry-run")
+        self.assertEqual((code, self.calls, len(self.runs())), (0, [], 1))
+        self.assertIn("a  success  önceki çalışmadan", output)
+        self.assertIn("b  çalışacak", output)
+
+    def test_only_a_run_of_this_plan_counts(self):
+        self.save({"id": "a"})
+        other = self.folder / "other.json"
+        other.write_text(self.plan.read_text())
+        self.run_plan(plan=other)
+        with self.assertRaisesRegex(ValueError, "Sürdürülecek çalışma yok"):
+            self.run_plan("--resume")
+        self.run_plan()
+        path = self.runs()[-1]
+        summary = self.newest()
+        del summary["plan"], summary["tasks"]["a"]["key"]  # As written before there was --resume.
+        path.write_text(json.dumps(summary))
+        with self.assertRaisesRegex(ValueError, "Sürdürülecek çalışma yok"):
+            self.run_plan("--resume")
+        path.write_text(json.dumps({**summary, "plan": "task.json"}))
+        self.assertEqual(self.resume()[0], ["a"])
+
+    def test_chief_approval_and_the_same_goal_are_needed(self):
+        chief = {"provider": "codex", "model": "supervisor"}
+        self.save({"id": "a"}, chief=chief, goal="one")
+        self.run_plan()
+        self.assertEqual(self.resume()[0], [])
+        self.assertEqual(self.resume()[0], [])  # The approval is carried along.
+        self.save({"id": "a"}, chief=chief, goal="two")
+        self.assertEqual(self.resume()[0], ["a"])
+        self.save({"id": "a"})
+        self.run_plan()
+        self.save({"id": "a"}, chief=chief)
+        self.assertEqual(self.resume()[0], ["a"])  # Nobody had approved it.
+
+    def test_unfinished_write_task_is_told_so_until_it_succeeds(self):
+        tasks = ({"id": "a"}, {"id": "w", "write": True, "depends_on": ["a"]}, {"id": "r"})
+        self.save(*tasks, chief={"provider": "codex", "model": "supervisor"})
+        self.verdicts = {"w": "testler eksik", "r": "kanıt yok"}
+        self.run_plan()
+        self.assertNotIn("yarıda kaldı", self.prompts["w"])
+        self.verdicts = {}
+        self.broken = {"a": RuntimeError("bozuk")}
+        self.save({"id": "a", "prompt": "new"}, *tasks[1:], chief={"provider": "codex", "model": "supervisor"})
+        self.run_plan("--resume")
+        self.assertEqual(self.newest()["tasks"]["w"]["status"], "blocked")
+        self.broken = {}
+        self.resume()
+        self.assertTrue(self.prompts["w"].startswith("Önceki deneme yarıda kaldı"))
+        self.assertIn("testler eksik", self.prompts["w"])
+        self.assertNotIn("yarıda kaldı", self.prompts["r"])
+        self.assertNotIn("unfinished", self.newest()["tasks"]["w"])
+
+    def test_blocked_write_task_is_not_warned(self):
+        self.save({"id": "a"}, {"id": "w", "write": True, "depends_on": ["a"]})
+        self.broken = {"a": RuntimeError("bozuk")}
+        self.run_plan()
+        self.broken = {}
+        self.resume()
+        self.assertNotIn("yarıda kaldı", self.prompts["w"])
+
+    def test_spent_quota_says_when_it_starts_anew(self):
+        self.save({"id": "a"})
+        self.broken = {"a": ProviderError("usage limit reached", "usage limit reached")}
+        resets = time.mktime((2030, 1, 2, 3, 4, 0, 0, 0, -1))
+        with patch.object(fallback, "measure", return_value=(True, resets)), patch.object(fallback, "_note"):
+            code, output = self.run_plan()
+        self.assertIn("(codex m kotası 02.01 03:04 yenilenir)", output)
+        self.assertIn("02.01 03:04", self.newest()["tasks"]["a"]["detail"])
+        self.assertEqual((code, self.calls), (1, ["a"]))
+
+
+    def outside(self, content="outside"):
+        path = self.folder / "outside"
+        path.write_text(content, encoding="utf-8")
+        return path
+
+    @unittest.skipIf(tests.WINDOWS, "Windows needs a right for links")
+    def test_links_in_a_run_are_not_used(self):
+        self.save({"id": "a"})
+        self.run_plan()
+        run = self.runs()[-1].parent
+        for name in ("a.txt", "summary.json"):
+            with self.subTest(name):
+                real = self.folder / name
+                (run / name).rename(real)
+                (run / name).symlink_to(real)
+                if name == "a.txt":
+                    self.assertEqual(self.run_plan("--resume", "--dry-run")[1].splitlines()[-1], "a  çalışacak")
+                else:
+                    with self.assertRaisesRegex(ValueError, "Sürdürülecek çalışma yok"):
+                        self.run_plan("--resume")
+                (run / name).unlink()
+                real.rename(run / name)
+        real = self.folder / "moved"
+        run.rename(real)
+        run.symlink_to(real)
+        with self.assertRaisesRegex(ValueError, "Sürdürülecek çalışma yok"):
+            self.run_plan("--resume")
+
+    def test_changed_answer_runs_again(self):
+        self.save({"id": "a"}, {"id": "b"})
+        self.run_plan()
+        (self.runs()[-1].parent / "a.txt").write_text("başka cevap", encoding="utf-8")
+        self.assertEqual(self.resume()[0], ["a"])
+
+    def test_answer_with_any_line_ends_is_reused(self):
+        self.save({"id": "a"})
+        with patch.object(Resume, "agent", lambda *args: "bir\r\niki\rüç"):
+            self.run_plan()
+        self.assertEqual(self.resume()[0], [])
+
+    @unittest.skipIf(tests.WINDOWS, "Windows needs a right for links")
+    def test_link_in_place_of_a_result_is_replaced_not_followed(self):
+        target = self.outside()
+
+        def plant():
+            run, = self.folder.glob(".orchestra/runs/*/")
+            for name in ("a.txt", "summary.json"):
+                (run / name).unlink(missing_ok=True)
+                (run / name).symlink_to(target)
+
+        self.save({"id": "a"})
+        self.during = {"a": plant}
+        self.assertEqual(self.run_plan()[0], 0)
+        self.assertEqual(target.read_text(encoding="utf-8"), "outside")
+        run = self.runs()[-1].parent
+        self.assertFalse((run / "a.txt").is_symlink() or (run / "summary.json").is_symlink())
+
+    def test_run_that_is_still_going_on_is_not_resumed(self):
+        errors = []
+
+        def again():
+            for flags in (["--resume"], ["--resume", "--dry-run"]):
+                with patch.object(sys, "argv", ["orchestra", "run", str(self.plan), *flags]):
+                    try:
+                        self.orchestra.main()
+                    except ValueError as error:
+                        errors.append(str(error))
+
+        self.save({"id": "a"})
+        self.run_plan()
+        self.save({"id": "a", "prompt": "new"})
+        self.during = {"a": again}
+        self.run_plan()  # Without --resume, and another run of the plan is as free as before.
+        self.assertEqual([("hâlâ sürüyor" in error) for error in errors], [True, True])
+
+    def test_unfinished_note_stays_in_its_workspace(self):
+        (self.folder / "sub").mkdir()
+        self.save({"id": "w", "write": True})
+        self.broken = {"w": RuntimeError("bozuk")}
+        self.run_plan()
+        self.broken = {}
+        self.save({"id": "w", "write": True}, workspace="sub")
+        self.resume()
+        self.assertNotIn("yarıda kaldı", self.prompts["w"])
+
+    def test_newest_run_is_chosen_by_start_and_odd_summaries_are_skipped(self):
+        self.save({"id": "a"})
+        self.broken = {"a": RuntimeError("bozuk")}
+        self.run_plan()
+        self.broken = {}
+        self.run_plan()
+        failed, succeeded = self.runs()
+        os.utime(succeeded, ns=(1, 1))
+        for number, content in enumerate(([], 1, {"plan": "task.json"}, {"plan": "task.json", "started": "x", "tasks": {}},
+                                          {"plan": "task.json", "started": 2 ** 80, "tasks": {"a": 1}},
+                                          {"plan": "task.json", "started": 2 ** 80, "tasks": {"a": {"review": 1}}})):
+            folder = failed.parent.parent / f"odd{number}"
+            folder.mkdir()
+            (folder / "summary.json").write_text(json.dumps(content))
+        self.assertEqual(self.resume()[0], [])
+
+    def test_chief_gets_the_outputs_it_has_not_seen(self):
+        tasks = ({"id": "a"}, {"id": "c", "depends_on": ["a"]}, {"id": "b", "depends_on": ["a", "c"]})
+        self.save(*tasks, chief={"provider": "codex", "model": "supervisor"})
+        self.broken = {"c": RuntimeError("bozuk")}
+        self.run_plan()
+        self.save({"id": "a"}, {"id": "d"}, {"id": "b", "depends_on": ["a", "d"]},
+                  chief={"provider": "codex", "model": "supervisor"})
+        self.broken, self.reviews = {}, []
+        self.resume()
+        self.assertEqual([review.get("inputs") for review in self.reviews], [{}, {"a": "a cevap"}])
+
+    def test_new_chief_session_forgets_what_the_old_one_saw(self):
+        chief, sent, seen, session = {"provider": "codex", "model": "s"}, [], set(), Session()
+
+        def run_task(task, workspace, prompt, session):
+            sent.append(json.loads(prompt[prompt.index("\n") + 1:]).get("inputs"))
+            if len(sent) == 2:
+                raise RuntimeError("koptu")
+            session.id = "c"
+            return '{"approved": true, "feedback": "ok"}'
+
+        with patch.object(self.orchestra, "run_task", run_task):
+            for task_id, inputs in (("b", {"a": "1"}), ("c", {"a": "1"}), ("d", {}), ("e", {"a": "1"})):
+                with contextlib.suppress(RuntimeError):
+                    self.orchestra.review_result(chief, self.folder, "g", {"id": task_id}, "o", inputs, session, seen)
+        self.assertEqual(sent, [{"a": "1"}, None, {}, {"a": "1"}])
+
+
+class ResumeAfterKill(TerminalCase):
+    AGENT = '''import os, pathlib, sys, time
+prompt = sys.stdin.read()
+name = prompt.split("TASK:")[1].split()[0]
+with open("calls", "a") as log:
+    print(name, "yarıda kaldı" in prompt, file=log)
+if name == os.environ.get("TEST_HANG"):
+    pathlib.Path("mark").write_text(str(os.getpid()))
+    time.sleep(12)
+time.sleep(float(os.environ.get("TEST_SLOW", 0)))
+pathlib.Path(sys.argv[sys.argv.index("--output-last-message") + 1]).write_text(name)
+'''
+
+    def test_killed_run_goes_on_where_it_stopped(self):
+        tests.program(self.workspace / "codex", self.AGENT)
+        plan = self.plan.with_name("my plan.json")
+        plan.write_text(json.dumps({"tasks": [
+            {"id": "a", "provider": "codex", "model": "m", "prompt": "TASK:a"},
+            {"id": "b", "provider": "codex", "model": "m", "prompt": "TASK:b", "write": True, "depends_on": ["a"]},
+        ]}))
+        process = subprocess.Popen([sys.executable, str(CLI), "run", plan.name], cwd=self.workspace,
+                                   env={**self.env, "TEST_HANG": "b"}, stdout=subprocess.DEVNULL)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        mark = self.workspace / "mark"
+        deadline = time.monotonic() + 8
+        while not (mark.exists() and mark.read_text()) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        agent = int(mark.read_text())
+        process.kill()
+        process.wait(timeout=9)
+        if not tests.WINDOWS:  # There the agent ends with the run.
+            os.kill(agent, signal.SIGKILL)
+        self.assertEqual(self.summary()["tasks"]["b"]["status"], "running")
+        result = self.invoke("run", plan.name, "--resume")
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertEqual((self.workspace / "calls").read_text().split("\n")[:-1],
+                         ["a False", "b False", "b True"])
+
+    def test_of_two_resumes_at_once_only_one_runs(self):
+        tests.program(self.workspace / "codex", self.AGENT)
+        self.save([{"id": "a", "provider": "codex", "model": "m", "prompt": "TASK:a"}])
+        self.assertEqual(self.invoke("run", self.plan.name).returncode, 0)
+        self.save([{"id": "a", "provider": "codex", "model": "m", "prompt": "TASK:a again"}])
+        processes = [subprocess.Popen([sys.executable, str(CLI), "run", self.plan.name, "--resume"], cwd=self.workspace,
+                                      env={**self.env, "TEST_SLOW": "3"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                      text=True) for _ in range(2)]
+        results = [(process.communicate(timeout=20)[1], process.returncode) for process in processes]
+        self.assertEqual(sorted(code for _, code in results), [0, 2], results)
+        self.assertIn("hâlâ sürüyor", "".join(error for error, _ in results))
 
 
 class RoleAndTaskRules(LoadedProgram):
