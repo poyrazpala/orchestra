@@ -353,6 +353,11 @@ FAKE = '''import json, os, sys, time
 from pathlib import Path
 tool, args = Path(sys.argv[0]).stem, sys.argv[1:]
 value = lambda name: args[args.index(name) + 1] if name in args else None
+if args == ["app-server"]:
+    questions = [json.loads(sys.stdin.readline()) for _ in range(3)]
+    limit = {"usedPercent": 30, "windowDurationMins": 10080, "resetsAt": None}
+    print(json.dumps({"id": questions[-1]["id"], "result": {"rateLimits": {"primary": None, "secondary": limit}}}))
+    sys.exit()
 prompt = sys.stdin.read() if tool in ("codex", "claude") and args[-1] != "/usage" else args[-1]
 old = {"codex": "resume", "agy": "--conversation", "opencode": "--session", "claude": "--resume"}[tool]
 session = value(old) or f"{tool}-{os.getpid()}"
@@ -449,6 +454,7 @@ class CommandLine(unittest.TestCase):
         text = self.orchestra("usage")
         self.assertIn("| `research` | antigravity `gemini-a` | 1 | 1.200 | 30 | 4 |", text)
         self.assertIn("antigravity Gemini Models, haftalık kota: %6 kaldı", text)
+        self.assertIn("codex haftalık kota: %70 kaldı\n", text)
         (row,) = json.loads(self.orchestra("usage", "--days", "1", "--json"))
         self.assertEqual((row["role"], row["input"]), ("research", 1200))
         self.assertNotIn("secret", (self.home / "usage.jsonl").read_text())

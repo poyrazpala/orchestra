@@ -80,7 +80,52 @@ class Quotas(HomeCase):
         window = lambda minutes: {"used_percent": used, "window_minutes": minutes, "resets_at": resets}
         return {"timestamp": when, "payload": {"type": "token_count", "rate_limits": {"primary": window(300), "secondary": window(10080)}}}
 
+    def codex(self, source):
+        """Put a stand-in for Codex on PATH."""
+        folder = self.home / "bin"
+        folder.mkdir(exist_ok=True)
+        tests.program(folder / "codex", source)
+        path = patch.dict(os.environ, PATH=f"{folder}{os.pathsep}{os.environ['PATH']}")
+        path.start()
+        self.addCleanup(path.stop)
+
+    def test_codex_tells_its_present_quota(self):
+        later = int(time.time()) + 1000
+        window = lambda minutes, used, resets: {"usedPercent": used, "windowDurationMins": minutes, "resetsAt": resets}
+        limits = {"primary": window(300, 25, later), "secondary": window(10080, 20, None)}
+        self.session("a.jsonl", self.limits("2026-12-24T09:00:00Z", 98.0, later))
+        # Like the real server it gives no answer once its input has ended.
+        self.codex(f"""import json, sys, threading
+assert sys.argv[1:] == ["app-server"]
+ended = threading.Event()
+for line in iter(sys.stdin.readline, ""):
+    if json.loads(line).get("method") == "account/rateLimits/read":
+        threading.Thread(target=lambda: (sys.stdin.read(), ended.set()), daemon=True).start()
+        print("starting", flush=True)
+        if not ended.wait(0.3):
+            print({json.dumps({"id": 2, "result": {"rateLimits": limits}})!r}, flush=True)
+            ended.wait(60)
+        break
+""")
+        rows = usage.codex_quota()
+        self.assertEqual([(row["name"], row["left"], row["resets"], row["noted"]) for row in rows],
+                         [("5 saatlik", 75, later, None), ("haftalık", 80, None, None)])
+        self.assertEqual(usage.quota_line(rows[1]), "codex haftalık kota: %80 kaldı")
+
+    def test_codex_that_does_not_answer_is_stopped(self):
+        self.session("a.jsonl", self.limits("2026-12-24T09:00:00Z", 98.0, time.time() + 1000))
+        for source in ("import time\ntime.sleep(60)", "print('{\"id\": 2, \"error\": {}}')", "import sys\nsys.exit(2)"):
+            with self.subTest(source=source), patch.object(usage, "CODEX_ANSWER_TIMEOUT", 1):
+                self.codex(source)
+                started = time.monotonic()
+                rows = usage.codex_quota()
+                self.assertLess(time.monotonic() - started, 20)
+                self.assertEqual([row["left"] for row in rows], [2, 2])
+                when = datetime(2026, 12, 24, 9, tzinfo=timezone.utc).astimezone()
+                self.assertIn(f"({when:%d.%m %H:%M} değeri, güncel olmayabilir)", usage.quota_line(rows[0]))
+
     def test_codex_quota_comes_from_the_latest_answer(self):
+        self.codex("")
         self.assertEqual(usage.codex_quota(), [])
         later = time.time() + 1000
         self.session("a.jsonl", self.limits("2026-12-24T09:00:00Z", 98.0, later), {"payload": {"type": "token_count", "rate_limits": None}}, age=5)
@@ -89,6 +134,7 @@ class Quotas(HomeCase):
                          [("5 saatlik", 2, later), ("haftalık", 2, later)])
 
     def test_codex_window_that_has_ended_is_free_again(self):
+        self.codex("")
         self.session("a.jsonl", self.limits("2026-12-24T09:00:00Z", 98.0, time.time() - 1))
         self.assertEqual({(row["left"], row["resets"]) for row in usage.codex_quota()}, {(100, None)})
 

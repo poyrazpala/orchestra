@@ -9,9 +9,12 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
+import threading
 import time
 from zoneinfo import ZoneInfo
 
+from core import system
 from core.providers import CATALOG_TIMEOUT, _executable, _invoke, _json_events
 from hooks.agy_hook import orchestra_home
 
@@ -19,6 +22,7 @@ from hooks.agy_hook import orchestra_home
 TOKENS = ("input", "cached", "output")
 SESSIONS_READ = 5
 TAIL = 256 * 1024
+CODEX_ANSWER_TIMEOUT = 10  # Usually it takes less than a second, and the noted limits are there if it does not come.
 WINDOWS = {300: "5 saatlik", 10080: "haftalık"}
 CLAUDE_LIMIT = re.compile(r"Current (session|week)(?: \((.+?)\))?: (\d+)% used(?:.* resets (.+?) \((.+)\))?")
 AGY_LIMITS = {"weekly limit remaining": "haftalık", "five hour limit remaining": "5 saatlik"}
@@ -60,8 +64,33 @@ def summary(days):
     return sorted(rows.values(), key=lambda row: row["input"] + row["output"], reverse=True)
 
 
-def codex_quota():
-    """The limits that Codex wrote down after its last answer on this computer."""
+def _codex_limits():
+    """The limits as they are now. The app server of Codex tells them without a model."""
+    questions = ({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "orchestra", "version": "1"}}},
+                 {"method": "initialized"}, {"id": 2, "method": "account/rateLimits/read"})
+    with system.Program([_executable("codex"), "app-server"], env={**os.environ, "ORCHESTRA_TASK": "1"},
+                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                        encoding="utf-8", errors="replace") as server:
+        watch = threading.Timer(CODEX_ANSWER_TIMEOUT, server.stop)
+        watch.start()
+        try:
+            # The server ends together with its input, so the input stays open until the answer is there.
+            server.stdin.write("".join(json.dumps(question) + "\n" for question in questions))
+            server.stdin.flush()
+            for line in server.stdout:
+                for event in _json_events(line):
+                    if event.get("id") == 2:
+                        limits = event["result"]["rateLimits"]
+                        return [(limit["windowDurationMins"], limit["usedPercent"], limit["resetsAt"])
+                                for limit in (limits.get("primary"), limits.get("secondary")) if limit]
+        finally:
+            watch.cancel()
+            server.stop()
+    raise RuntimeError("codex kota bilgisi vermedi.")
+
+
+def _noted_codex_limits():
+    """The limits that Codex wrote down after its last answer on this computer, and when that was."""
     folder = Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex")) / "sessions"
     newest = sorted(folder.rglob("*.jsonl"), key=lambda path: path.stat().st_mtime)[-SESSIONS_READ:]
     found = []
@@ -73,15 +102,23 @@ def codex_quota():
                 if isinstance(payload, dict) and payload.get("type") == "token_count" and payload.get("rate_limits"):
                     found.append((event["timestamp"], payload["rate_limits"]))
     if not found:
-        return []
-    limits = max(found, key=lambda item: item[0])[1]
+        return [], None
+    when, limits = max(found, key=lambda item: item[0])
+    return ([(limit["window_minutes"], limit["used_percent"], limit["resets_at"])
+             for limit in (limits.get("primary"), limits.get("secondary")) if limit],
+            datetime.fromisoformat(when.replace("Z", "+00:00")).timestamp())
+
+
+def codex_quota():
+    try:
+        limits, noted = _codex_limits(), None
+    except (OSError, RuntimeError, LookupError, TypeError):  # Such as an older Codex, or no connection.
+        limits, noted = _noted_codex_limits()
     rows = []
-    for limit in filter(None, (limits.get("primary"), limits.get("secondary"))):
-        over = limit["resets_at"] <= time.time()  # The window has ended since then and a new one is unused.
-        minutes = limit["window_minutes"]
+    for minutes, used, resets in limits:
+        over = resets is not None and resets <= time.time()  # The window has ended since then and a new one is unused.
         rows.append({"provider": "codex", "name": WINDOWS.get(minutes, f"{minutes} dakikalık"),
-                     "left": 100 if over else round(100 - limit["used_percent"]),
-                     "resets": None if over else limit["resets_at"]})
+                     "left": 100 if over else round(100 - used), "resets": None if over else resets, "noted": noted})
     return rows
 
 
@@ -133,7 +170,9 @@ QUOTAS = {"codex": codex_quota, "antigravity": antigravity_quota, "claude": clau
 
 def quota_line(row):
     until = f", {datetime.fromtimestamp(row['resets']):%d.%m %H:%M} yenilenir" if row["resets"] else ""
-    return f"{row['provider']} {row['name']} kota: %{row['left']} kaldı{until}"
+    # An old value can be far off, for example after the user has got a fresh quota.
+    noted = f" ({datetime.fromtimestamp(row['noted']):%d.%m %H:%M} değeri, güncel olmayabilir)" if row.get("noted") else ""
+    return f"{row['provider']} {row['name']} kota: %{row['left']} kaldı{until}{noted}"
 
 
 def _count(number):

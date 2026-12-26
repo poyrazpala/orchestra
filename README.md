@@ -84,7 +84,7 @@ Neither command calls a model.
 
 - `doctor` checks the CLIs, the patched Codex and its `codex-code-mode-host`, the saved roles and whether their models are still offered, the Antigravity and Claude Code hooks, the skill links, and the remaining quotas. It names a fix for each problem and exits with 1 if Orchestra cannot work.
 - `usage` adds up messages, tokens, and time per role and model, and shows the remaining Codex, Antigravity, and Claude quotas. Add `--json` for the totals alone. It covers the messages sent with `agent` and `chief`. The open chat itself, native Codex subagents, and `orchestra run` are not included.
-- The counts come from `~/.orchestra/usage.jsonl`, which holds no message text. You can delete it at any time. The Codex quota is the one Codex noted after its last answer on this computer.
+- The counts come from `~/.orchestra/usage.jsonl`, which holds no message text. You can delete it at any time. If Codex does not tell its present quota, `usage` shows the one it noted after its last answer on this computer, with the time.
 
 ### When an Agent Is Blocked
 
