@@ -187,6 +187,8 @@ Use the call limit printed by your own plan. A live run uses the CLI sessions an
 
 The default checkpoint is `$ORCHESTRA_HOME/benchmark-matrix-checkpoint.json` (default `~/.orchestra`). Rerun with the same catalogs, rates, timeout and checkpoint to resume. An interrupted call is counted in the budget and recorded as interrupted. When a provider reports a spent quota, the run stops without recording that call; run the same command again after the limit resets. The per-call timeout defaults to 180 seconds and can be set with `--timeout-seconds`. Use `--checkpoint PATH` with a new path to collect a fresh set of samples. A selection made with `--only` has a checkpoint of its own next to the default one. Leave out a model that your plan does not include, because its first call stops the run like a spent quota. Only `--publish` writes the qualified sets to `benchmark-results.json`. The panel can then preview and activate those sets.
 
+The models of the matrix and of the hard tasks work without tools, subagents, and your global instructions, such as `~/.codex/AGENTS.md`. Codex and Antigravity have no setting for the last one, so on macOS its sandbox hides these files from them. On other systems both still read them.
+
 ### Hard Tasks
 
 The questions of the matrix are short, and good models answer nearly all of them. `./benchmark/orchestra-hard` gives a model two harder tasks for each of the five roles:
@@ -228,7 +230,7 @@ The Claude aliases stood for Opus 5.6, Sonnet 5.6, and Haiku 5.5. Three finalist
 - **`testing` is the weakest role of GPT.** `gpt-6.3-astra` found every mistake in three of its four answers. The fourth broke the limit of 70 lines and counts as 0%, and so did two answers of `gpt-6.2-sol`.
 - Four answers per row are few. Small differences between two models mean nothing.
 
-The score is 60% correct answers, 20% time, and 20% output tokens. The hard tasks count for 70% of each part and the easy questions of the matrix for 30%, which are 15 per role for a finalist and three for the two added GPT models. Time and tokens are measured against the best model of the same role and provider, so **do not compare scores between the providers**. The calls to Codex and Antigravity also carried the global instructions of the computer they ran on, those to Claude did not.
+The score is 60% correct answers, 20% time, and 20% output tokens. The hard tasks count for 70% of each part and the easy questions of the matrix for 30%, which are 15 per role for a finalist and three for the two added GPT models. Time and tokens are measured against the best model of the same role and provider, so **do not compare scores between the providers**. The calls to Codex and Antigravity still carried the global instructions of the computer they ran on, those to Claude did not.
 
 Codex had a shell when it answered the easy questions for the first time, unlike the other two. The seven rows of the GPT sheet with answers of more than one step were therefore asked again without tools, and every answer was correct again. The answers came more slowly that time, which cost some of these rows up to three points. In the answers that were looked at, the extra step was no command but a failed attempt to start a subagent. The finalists were chosen from the first answers.
 

@@ -16,6 +16,7 @@ import time
 from typing import Any
 
 from core import providers, system
+from benchmark.hard.sandbox import SANDBOX_EXEC
 from benchmark.orchestra_benchmark import (
     BenchmarkValidationError,
     CandidateSpec,
@@ -47,6 +48,8 @@ CODEX_NO_TOOLS = (
                           "browser_use", "computer_use", "multi_agent", "multi_agent_v2")
       for arg in ("--disable", feature)),
     "-c", 'web_search="disabled"',
+    # Some models try to start a subagent although the features for it are off.
+    "--no-subagents",
 )
 
 _LIMIT_RE = re.compile(r"usage limit|rate.?limit|quota|resource.?exhausted|\b429\b", re.IGNORECASE)
@@ -107,6 +110,25 @@ def _elapsed_ms(start: float, clock: Callable[[], float]) -> int:
 
 def _error_response(message: str, latency_ms: int) -> RawTrialResponse:
     return RawTrialResponse(text="", latency_ms=latency_ms, error=message)
+
+
+def _instruction_files(provider: str) -> list[Path]:
+    """The user's global instructions. They are meant for chats and would change the answers."""
+    if provider == "codex":
+        home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+        return [home / "AGENTS.override.md", home / "AGENTS.md"]
+    folders = (Path.home() / ".gemini", Path.home() / ".gemini" / "config")
+    return [folder / name for folder in folders for name in ("GEMINI.md", "AGENTS.md", "rules")]
+
+
+def _without_instructions(provider: str, args: list[str]) -> list[str]:
+    """Keep the tool from reading them. It has no setting for that, but goes on without a file that it cannot read."""
+    if not os.path.exists(SANDBOX_EXEC):  # Only macOS has it.
+        return args
+    # The sandbox compares the real path, also when the file is a link.
+    paths = [json.dumps(str(path.resolve()), ensure_ascii=False) for path in _instruction_files(provider)]
+    hidden = " ".join(f"(subpath {path})" for path in paths)
+    return [SANDBOX_EXEC, "-p", f"(version 1)(allow default)(deny file-read-data {hidden})", *args]
 
 
 def _check_limit(provider: str, outcome: _ProcessOutcome, response: RawTrialResponse) -> RawTrialResponse:
@@ -721,7 +743,7 @@ class ProviderBenchmarkAdapter:
                     args.extend(["-c", f"model_reasoning_effort={json.dumps(spec.effort)}"])
                 args.append("-")
                 outcome = _run_subprocess(
-                    args,
+                    _without_instructions("codex", args),
                     cwd=temp_dir,
                     prompt=prompt,
                     env=None,
@@ -735,6 +757,8 @@ class ProviderBenchmarkAdapter:
             if spec.provider == "antigravity":
                 args = [
                     executable,
+                    # A shared server would answer with the instructions that it has read.
+                    "--no-server",
                     "--model", spec.model,
                     "--mode", "plan",
                     "--sandbox",
@@ -747,7 +771,7 @@ class ProviderBenchmarkAdapter:
                     args.extend(["--effort", spec.effort])
                 args.extend(["-p", prompt])
                 outcome = _run_subprocess(
-                    args,
+                    _without_instructions("antigravity", args),
                     cwd=temp_dir,
                     prompt=None,
                     # The /model hook must not take a benchmark call for the user's own chat.

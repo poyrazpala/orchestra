@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import signal
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
@@ -249,7 +250,7 @@ class BenchmarkProviderValidationTests(unittest.TestCase):
             )
         mock_models.assert_called_once_with("antigravity")
         mock_exec.assert_called_once_with("antigravity")
-        self.assertEqual(captured["args"][0], "/fake/agy")
+        self.assertIn("/fake/agy", captured["args"])
         self.assertEqual(resp.text, "ok")
 
 
@@ -321,6 +322,7 @@ class CodexAdapterTests(unittest.TestCase):
         off = {args[index + 1] for index, arg in enumerate(args) if arg == "--disable"}
         self.assertLessEqual({"shell_tool", "unified_exec", "code_mode_host", "apps", "multi_agent"}, off)
         self.assertIn('web_search="disabled"', args)
+        self.assertIn("--no-subagents", args)
         self.assertEqual(args[args.index("--model") + 1], "gpt-5-codex")
         self.assertIn('model_reasoning_effort="high"', args)
         for forbidden in ("workspace-write", "--approve-for-me", "--dangerously-bypass-approvals-and-sandbox", "--trust"):
@@ -431,7 +433,8 @@ class AntigravityAdapterTests(unittest.TestCase):
         self.assertEqual(args[args.index("--output-format") + 1], "json")
         self.assertEqual(args[args.index("--model") + 1], "gemini-pro-v2")
         self.assertEqual(args[args.index("--effort") + 1], "medium")
-        self.assertEqual(args[args.index("-p") + 1], case.prompt)
+        self.assertEqual(args[-2:], ["-p", case.prompt])
+        self.assertIn("--no-server", args)
         for forbidden in ("auto", "accept-edits", "--dangerously-skip-permissions"):
             self.assertNotIn(forbidden, args)
         self.assertNotIn(case.expected, " ".join(args))
@@ -676,6 +679,53 @@ class UsageLimitTests(unittest.TestCase):
         self.assertEqual(response.error, "codex exited with code 1")
         answer = json.dumps({"status": "SUCCESS", "response": "The rate limit is 429 per hour."})
         self.assertIsNone(self.run_with("antigravity", "gemini-4-neon-high", stdout=answer).error)
+
+
+class GlobalInstructionsTests(unittest.TestCase):
+    """The user's own instruction files would change the answers of Codex and Antigravity."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.home = Path(directory.name).resolve() / 'Ev "ö'
+        environment = patch.dict(os.environ, **tests.home(self.home), CODEX_HOME=str(self.home / "codex"))
+        environment.start()
+        self.addCleanup(environment.stop)
+
+    def call(self, provider, model):
+        seen = []
+
+        def fake_popen(args, **_):
+            seen.extend(args)
+            return _FakeProcess()
+
+        bp.ProviderBenchmarkAdapter(
+            catalog_loader=_sample_catalog, executable_resolver=lambda _: "/fake/tool", popen_factory=fake_popen,
+        ).run_case("execution", CandidateSpec(provider, model, "high"), _sample_case())
+        return seen
+
+    def test_only_codex_and_antigravity_run_behind_the_sandbox(self):
+        candidates = (("codex", "gpt-5-codex"), ("antigravity", "gemini-pro-v2"), ("claude", "sonnet"))
+        with patch.object(bp, "SANDBOX_EXEC", os.path.realpath(__file__)):
+            hidden = [self.call(*candidate) for candidate in candidates]
+        self.assertEqual([args.index("/fake/tool") for args in hidden], [3, 3, 0])
+        self.assertIn("AGENTS.override.md", hidden[0][2])
+        self.assertIn("GEMINI.md", hidden[1][2])
+        with patch.object(bp, "SANDBOX_EXEC", str(self.home / "missing")):  # As on Linux and Windows.
+            self.assertEqual([self.call(*candidate)[0] for candidate in candidates], ["/fake/tool"] * 3)
+
+    @unittest.skipUnless(os.path.exists(bp.SANDBOX_EXEC), "only macOS has sandbox-exec")
+    def test_the_tool_cannot_read_them_and_reads_everything_else(self):
+        for provider, folder, name in (("codex", "codex", "AGENTS.md"), ("antigravity", ".gemini/config", "GEMINI.md")):
+            with self.subTest(provider=provider):
+                folder = self.home / folder
+                folder.mkdir(parents=True)
+                (folder / "settings").write_text("open")
+                (folder / "notes.md").write_text("secret")
+                (folder / name).symlink_to(folder / "notes.md")
+                read = lambda path: subprocess.run(
+                    bp._without_instructions(provider, ["/bin/cat", str(path)]), capture_output=True, text=True).stdout
+                self.assertEqual((read(folder / name), read(folder / "settings")), ("", "open"))
 
 
 class ClaudeAdapterTests(unittest.TestCase):
