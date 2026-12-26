@@ -318,6 +318,9 @@ class CodexAdapterTests(unittest.TestCase):
         self.assertIn("--json", args)
         self.assertIn("--output-last-message", args)
         self.assertEqual(args[args.index("--sandbox") + 1], "read-only")
+        off = {args[index + 1] for index, arg in enumerate(args) if arg == "--disable"}
+        self.assertLessEqual({"shell_tool", "unified_exec", "code_mode_host", "apps", "multi_agent"}, off)
+        self.assertIn('web_search="disabled"', args)
         self.assertEqual(args[args.index("--model") + 1], "gpt-5-codex")
         self.assertIn('model_reasoning_effort="high"', args)
         for forbidden in ("workspace-write", "--approve-for-me", "--dangerously-bypass-approvals-and-sandbox", "--trust"):

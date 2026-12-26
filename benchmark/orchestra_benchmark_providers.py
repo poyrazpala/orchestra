@@ -40,6 +40,15 @@ AGY_DENY_SETTINGS: dict[str, Any] = {
     "permissions": {"allow": [], "ask": [], "deny": ["command(*)", "read_file(*)"]},
 }
 
+# Codex has no setting for "no tools". With a shell a model could run the code that it is asked to write. Newer models
+# still see a tool named `exec`, but without its host it runs nothing.
+CODEX_NO_TOOLS = (
+    *(arg for feature in ("shell_tool", "unified_exec", "code_mode_host", "apps", "plugins", "image_generation",
+                          "browser_use", "computer_use", "multi_agent", "multi_agent_v2")
+      for arg in ("--disable", feature)),
+    "-c", 'web_search="disabled"',
+)
+
 _LIMIT_RE = re.compile(r"usage limit|rate.?limit|quota|resource.?exhausted|\b429\b", re.IGNORECASE)
 
 _SAFE_STATUS_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
@@ -702,8 +711,7 @@ class ProviderBenchmarkAdapter:
                     "--ephemeral",
                     "--ignore-user-config",
                     "--ignore-rules",
-                    "--disable", "multi_agent",
-                    "--disable", "multi_agent_v2",
+                    *CODEX_NO_TOOLS,
                     "--model", spec.model,
                     "--sandbox", "read-only",
                     "--output-last-message", str(last_message_path),
