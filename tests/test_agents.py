@@ -70,6 +70,13 @@ class ChatCase(unittest.TestCase):
 
 
 class Sessions(ChatCase):
+    def test_progress_is_written_for_a_person_only(self):
+        for person in (True, False):
+            with patch.object(agents.sys, "stderr") as stderr, patch.object(agents, "_note") as note:
+                stderr.isatty.return_value = person
+                self.send(new=True)
+            self.assertEqual(note.call_count, 2 if person else 0)
+
     def test_follow_up_continues_the_session_and_repeats_nothing(self):
         first, second = self.send("Run the tests"), self.send("Now the slow ones")
         self.assertIn("testing rolündesin", first["prompt"])

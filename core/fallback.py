@@ -17,6 +17,7 @@ from hooks.agy_hook import orchestra_home, second_models, write_json
 
 
 RETRY = 30 * 60  # For a spent model that does not say when its quota starts anew.
+CHECK = 60  # How long a measured quota counts as spent before it is measured again, which takes seconds.
 SPENT = 1  # Percent left at which a quota counts as spent.
 QUOTA_ERROR = re.compile(r"(usage|session|weekly|hour|rate)[ _-]?limit|hit your [^.\n]{0,60}limit|quota"
                          r"|resource[ _]?exhausted|\b429\b", re.I)
@@ -123,16 +124,20 @@ def spent(selection):
     try:
         if not entry["until"] > time.time():
             return None
+        checked = entry.get("checked", 0)
         entry = {"until": entry["until"], "resets": entry["resets"]}
+        if 0 <= time.time() - checked < CHECK:
+            return entry
     except (LookupError, TypeError):
         return None
     found = measure(selection)
     if found and not found[0]:  # The user may have got a fresh quota.
         _note(selection, None)
         return None
-    if found and found[1]:
-        entry = {"until": found[1], "resets": found[1]}
-        _note(selection, entry)
+    if found:
+        if found[1]:
+            entry = {"until": found[1], "resets": found[1]}
+        _note(selection, {**entry, "checked": time.time()})
     return entry
 
 
@@ -149,5 +154,5 @@ def exhausted(selection, error):
             return None
         resets = found[1]
     entry = {"until": resets or time.time() + RETRY, "resets": resets}
-    _note(selection, entry)
+    _note(selection, {**entry, "checked": time.time()})
     return entry

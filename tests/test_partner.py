@@ -23,7 +23,6 @@ OTHER = {"provider": "codex", "model": "gpt-a"}
 LIMIT = "You’ve hit your usage limit."
 RENEWS = time.time() + 3600
 WHEN = time.strftime("%d.%m %H:%M", time.localtime(RENEWS))
-ALONE = "[orchestra] Eş antigravity gemini-4-neon, efor xhigh bu mesajı almadı: --write yalnız asıl modele gider."
 
 
 def limit():
@@ -44,7 +43,7 @@ class Case(unittest.TestCase):
         self.calls, self.left, self.script = [], {}, {}
         quotas = {provider: lambda provider=provider: self.quota(provider) for provider in usage.QUOTAS}
         for target in (patch.dict(os.environ, ORCHESTRA_HOME=str(self.folder / "home")), patch.dict(usage.QUOTAS, quotas),
-                       patch.object(agents, "run_task", self.run_task), patch.object(agents, "_note", lambda text: None)):
+                       patch.object(fallback, "CHECK", 0), patch.object(agents, "run_task", self.run_task), patch.object(agents, "_note", lambda text: None)):
             target.start()
             self.addCleanup(target.stop)
         fallback.save("claude", {"reasoning": PARTNER}, fallback.PARTNERS)
@@ -119,8 +118,15 @@ class Both(Case):
             self.give()
         self.assertFalse((self.chat / "reasoning.missed").exists())  # Nobody got it alone.
 
+    def test_codex_says_that_the_partner_did_not_get_the_message(self):
+        # Its panel does not tell the Chief about partners.
+        self.chat = self.folder / "home" / "chats" / "codex" / "chat-1"
+        self.chat.mkdir(parents=True)
+        fallback.save("codex", {"reasoning": PARTNER}, fallback.PARTNERS)
+        self.assertRegex(self.give("Change it", write=True), r"^from claude\n\n\[orchestra\] Eş .* bu mesajı almadı")
+
     def test_write_goes_to_the_model_of_the_role_alone(self):
-        self.assertEqual(self.give("Change it", write=True), f"from claude\n\n{ALONE}")
+        self.assertEqual(self.give("Change it", write=True), "from claude")
         self.assertEqual(self.used(), ["claude"])
         self.assertTrue(self.calls[0]["write"])
         # The partner gets it with its next message, also without a session so far, and only once.
@@ -225,7 +231,6 @@ class Quota(Case):
         self.spend()
         answer = self.give("Change it", write=True)
         self.assertIn("Bu işi yedek yaptı", answer)
-        self.assertTrue(answer.endswith(ALONE))
         self.assertEqual(self.used(), ["antigravity", "claude"])
         self.assertTrue((self.chat / "reasoning.fallback.json").exists())
 

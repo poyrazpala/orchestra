@@ -87,6 +87,13 @@ class RunawayTasks(ProviderCase):
         result = providers._invoke([*self.wrapper("sys.stdout.buffer.write(repr(sys.argv[1:]).encode())"), *words], timeout=5)
         self.assertEqual(result.stdout, repr(words))
 
+    def test_only_claude_is_kept_from_sending_statistics_after_its_answer(self):
+        with patch.dict(os.environ):
+            os.environ.pop("DISABLE_TELEMETRY", None)
+            for name, value in (("claude", "1"), ("agy", "None")):
+                program = tests.program(self.folder / name, "import os\nprint(os.environ.get('DISABLE_TELEMETRY'))")
+                self.assertEqual(providers._invoke([str(program)], timeout=10).stdout.strip(), value)
+
     def test_missing_program_is_reported(self):
         with self.assertRaisesRegex(RuntimeError, "başlatılamadı"):
             providers._invoke([str(self.folder / "missing")])
@@ -269,6 +276,7 @@ class ReadOnlyTasks(ProviderCase):
                 args, _ = self.calls[-1]
                 self.assertEqual(args[args.index("--sandbox") + 1], sandbox)
                 self.assertIn('approval_policy="never"', args)
+                self.assertIn("analytics.enabled=false", args)
             self.assertEqual(providers._run_codex({"model": "m"}, self.workspace, "p"), "ok")
             args, _ = self.calls[-1]
             self.assertEqual(args[args.index("--sandbox") + 1], "read-only")
@@ -434,12 +442,33 @@ print('text "thread_id": "other"', flush=True)
         self.assertEqual(options["env"]["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"], "1")
         self.assertEqual(args[args.index("--resume") + 1], "id-1")
 
-    def test_claude_is_pointed_to_the_instructions_of_the_project_once(self):
-        (self.workspace / "CLAUDE.md").write_text("x")
+    def test_claude_gets_the_instructions_of_the_project_once(self):
+        (self.workspace / "CLAUDE.md").write_text("önce test", encoding="utf-8")
         for session in (providers.Session(), providers.Session("id-1")):
             self.claude(self.claude_stream(), session=session)
-        self.assertRegex(self.calls[0][1]["prompt"], r"^p\n\n.*talimatlarını oku: CLAUDE.md$")
+        self.assertEqual(self.calls[0][1]["prompt"], "p\n\nProjenin talimatları (CLAUDE.md):\nönce test")
         self.assertEqual(self.calls[1][1]["prompt"], "p")
+
+    def test_long_or_unreadable_instructions_are_only_named(self):
+        for content in (b"x" * (providers.GUIDE_CHARS + 1), b"\xff\xfe"):
+            (self.workspace / "AGENTS.md").write_bytes(content)
+            self.assertRegex(providers._guides(self.workspace), r"^\n\n.*talimatlarını oku: AGENTS.md$")
+
+    @unittest.skipIf(tests.WINDOWS, "Windows needs a right for links")
+    def test_linked_instructions_are_given_once_and_never_from_outside(self):
+        (self.workspace / "AGENTS.md").write_text("rules")
+        (self.workspace / "CLAUDE.md").symlink_to("AGENTS.md")
+        self.assertEqual(providers._guides(self.workspace).count("rules"), 1)
+        with tempfile.TemporaryDirectory() as outside:
+            (Path(outside) / "x.md").write_text("private")
+            (self.workspace / "CLAUDE.md").unlink()
+            (self.workspace / "CLAUDE.md").symlink_to(Path(outside) / "x.md")
+            text = providers._guides(self.workspace)
+            (self.workspace / "CLAUDE.md").unlink()
+            (self.workspace / "CLAUDE.md").symlink_to("CLAUDE.md")  # Leads nowhere.
+            self.assertIn("rules", providers._guides(self.workspace))
+        self.assertNotIn("private", text)
+        self.assertIn("talimatlarını oku: CLAUDE.md", text)
 
     def test_claude_failure_shows_its_reason(self):
         for result, reason in ((self.claude_stream("limit reached", is_error=True), "limit reached"),

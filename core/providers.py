@@ -22,6 +22,7 @@ CATALOG_TIMEOUT = 30
 TASK_TIMEOUT = 900
 SESSION_TIMEOUT = 3600
 LISTED_FILES = 200
+GUIDE_CHARS = 20_000
 
 # Git commands that throw away work for good. Codex, Antigravity and Claude Code keep an agent out of `.git`
 # with their sandbox. OpenCode has none and would run them without a question. The rules read the text of a
@@ -167,8 +168,10 @@ def _invoke(
         with system.Program(
             args,
             cwd=cwd,
-            # Tells the /model hook and `orchestra` that this is not the user's own chat.
-            env={**os.environ, **(env or {}), "ORCHESTRA_TASK": "1"},
+            # The first one tells the /model hook and `orchestra` that this is not the user's own chat. Without the
+            # second one Claude Code sends usage statistics after its answer, and the answer waits for that.
+            env={**os.environ, **(env or {}), "ORCHESTRA_TASK": "1",
+                 **({"DISABLE_TELEMETRY": "1"} if command == "claude" else {})},
             stdin=subprocess.DEVNULL if prompt is None else subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -509,6 +512,7 @@ def _run_codex(task: dict, workspace: Path, prompt: str, session: Session | None
         args = [
             _executable("codex"), "exec", "-c", 'approval_policy="never"', "--skip-git-repo-check",
             "--disable", "multi_agent", "--disable", "multi_agent_v2",
+            "-c", "analytics.enabled=false",  # Codex would send them after the answer, which waits for that.
             "--model", task["model"], "--sandbox", sandbox,
             "--output-last-message", str(final_message),
         ]
@@ -770,6 +774,30 @@ def _git_folders(workspace: Path) -> list[str]:
     return sorted(set(found.stdout.splitlines())) if found and not found.returncode else []
 
 
+def _guides(workspace: Path) -> str:
+    """The project's instructions, which the restricted mode of Claude Code does not load by itself.
+
+    Their text spares the agent a step. A file that is long, unreadable or a link out of the project is only named.
+    """
+    texts, names, seen = [], [], set()
+    for name in ("CLAUDE.md", "AGENTS.md"):
+        if not (workspace / name).is_file():
+            continue
+        path = (workspace / name).resolve()
+        if path in seen:  # One is often a link to the other.
+            continue
+        seen.add(path)
+        try:
+            text = path.read_text(encoding="utf-8").strip() if path.is_relative_to(workspace.resolve()) else None
+        except (OSError, ValueError):
+            text = None
+        if text is None or len(text) > GUIDE_CHARS:
+            names.append(name)
+        elif text:
+            texts.append(f"\n\nProjenin talimatları ({name}):\n{text}")
+    return "".join(texts) + (f"\n\nİşe başlamadan önce projenin talimatlarını oku: {', '.join(names)}" if names else "")
+
+
 def _run_claude(task: dict, workspace: Path, prompt: str, session: Session | None = None) -> str:
     allowed = ["WebSearch", "WebFetch"] if task.get("role") == "research" else ["WebSearch"]
     tools = ["Read", "Grep", "Glob", *allowed]
@@ -798,10 +826,7 @@ def _run_claude(task: dict, workspace: Path, prompt: str, session: Session | Non
     if session and session.id:
         args.extend(["--resume", session.id])
     else:
-        # The restricted mode does not load the project's instructions by itself.
-        guides = [name for name in ("CLAUDE.md", "AGENTS.md") if (workspace / name).is_file()]
-        if guides:
-            prompt += f"\n\nİşe başlamadan önce projenin talimatlarını oku: {', '.join(guides)}"
+        prompt += _guides(workspace)
     if not session:
         args.append("--no-session-persistence")
     # A command that goes on in the background would outlive the answer.

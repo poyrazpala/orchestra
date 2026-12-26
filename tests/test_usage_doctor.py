@@ -8,11 +8,12 @@ from pathlib import Path
 import stat
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
 
-from core import doctor, usage
+from core import doctor, providers, usage
 
 
 CODEX = {"provider": "codex", "model": "gpt-a", "effort": "high"}
@@ -52,6 +53,38 @@ class Ledger(HomeCase):
         self.assertIn("| `testing` | codex `gpt-a` | 2 (1 hatalı) | 150 | 900 | 15 | 2 dk 1 sn |", text)
         self.assertIn("| 1.000 |", text)
         self.assertIn("1 mesajın token sayısı bilinmiyor", text)
+
+    def test_quotas_are_asked_at_the_same_time_and_keep_their_order(self):
+        meeting = threading.Barrier(2, timeout=20)
+
+        def quota(name):
+            meeting.wait()  # Nobody passes alone.
+            if name == "b":
+                raise RuntimeError("offline")
+            return [{"provider": name, "name": "haftalık", "left": 5, "resets": None}]
+
+        with patch.dict(usage.QUOTAS, {"a": lambda: quota("a"), "b": lambda: quota("b")}, clear=True):
+            self.assertEqual(usage.report(7).splitlines()[-2:],
+                             ["a haftalık kota: %5 kaldı", "b kota: okunamadı (offline)"])
+
+    def test_interrupt_stops_the_tools_that_are_asked(self):
+        self.addCleanup(setattr, providers, "_cancelled", False)
+        tool = tests.program(self.home / "claude", "import time\ntime.sleep(60)")
+        started = threading.Event()
+
+        def quota():
+            started.set()
+            return providers._invoke([str(tool)], timeout=50)
+
+        def interrupted(*args, **options):
+            started.wait(20)
+            raise KeyboardInterrupt
+
+        before = time.monotonic()
+        with patch.dict(usage.QUOTAS, {"claude": quota}, clear=True), patch.object(usage, "wait", interrupted):
+            with self.assertRaises(KeyboardInterrupt):
+                usage.report(7)
+        self.assertLess(time.monotonic() - before, 40)
 
     def test_file_is_private_and_a_damaged_or_old_line_is_left_out(self):
         usage.record("codex", "testing", CODEX, 1, {"input": 1, "cached": 0, "output": 1}, True)

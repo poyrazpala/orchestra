@@ -80,6 +80,12 @@ def _note(text):
     print(f"[orchestra] {text}", file=sys.stderr, flush=True)
 
 
+def _progress(text):
+    """For a person who watches. The Chief would only pay for reading it, and `orchestra watch` shows more."""
+    if sys.stderr and sys.stderr.isatty():  # A program without a window has none.
+        _note(text)
+
+
 def open_chats():
     """The chats that this command runs in, by tool. A tool that was started from another one inherits its chat."""
     return {name: os.environ[variable] for name, variable in CHAT_VARIABLES.items() if os.environ.get(variable)}
@@ -227,7 +233,7 @@ def send(chat, role, selection, workspace, message, *, opening=AGENT_OPENING, fa
             message = opening.format(role=role, needs=ROLE_NEEDS.get(role, ""), rules=chief_rules(), **facts) + message
         else:
             message = "\n\n".join([*(fact for name, fact in facts.items() if saved["facts"].get(name) != fact), message])
-        _note(f"{role} çalışıyor ({agent_name(selection)}, {'aynı oturum' if session.id else 'yeni oturum'})")
+        _progress(f"{role} çalışıyor ({agent_name(selection)}, {'aynı oturum' if session.id else 'yeni oturum'})")
         before = _project_state(folder) if write and role != "chief" else None
         started, answer, status, warning = time.monotonic(), None, None, ""
         try:
@@ -257,7 +263,7 @@ def send(chat, role, selection, workspace, message, *, opening=AGENT_OPENING, fa
             handle.seek(0)
             handle.truncate()
             json.dump(saved, handle, ensure_ascii=False)
-        _note(f"{role} bitti, {time.monotonic() - started:.0f} sn")
+        _progress(f"{role} bitti, {time.monotonic() - started:.0f} sn")
         if missed:
             missed.delivered.extend(taken)
         return answer + _changes(before, folder) + warning
@@ -550,8 +556,9 @@ def assign(chat, role, selection, workspace, message, *, write=False, new=False,
                 answer = own(message)[0]
                 if partner:  # Two models must not change the same files at once.
                     missed.lose(partner, workspace, message)
-                    answer += (f"\n\n[orchestra] Eş {agent_name(partner)} bu mesajı almadı: "
-                               "--write yalnız asıl modele gider.")
+                    if host == "codex":  # Its panel does not tell the Chief about partners.
+                        answer += (f"\n\n[orchestra] Eş {agent_name(partner)} bu mesajı almadı: "
+                                   "--write yalnız asıl modele gider.")
         finally:
             warning = missed.save()
         return answer + warning

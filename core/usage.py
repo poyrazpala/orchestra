@@ -3,6 +3,7 @@
 Every message to an agent adds one line to usage.jsonl: when, which role and model, how long and how
 many tokens. The messages and the answers themselves are not written there.
 """
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import suppress
 from datetime import datetime, timedelta
 import json
@@ -15,7 +16,7 @@ import time
 from zoneinfo import ZoneInfo
 
 from core import system
-from core.providers import CATALOG_TIMEOUT, _executable, _invoke, _json_events
+from core.providers import CATALOG_TIMEOUT, _executable, _invoke, _json_events, cancel
 from hooks.agy_hook import orchestra_home
 
 
@@ -231,9 +232,20 @@ def report(days):
     else:
         lines.append("Kayıt yok.")
     lines += ["", "Açık sohbetin kendisi ve Codex'in kendi alt ajanları bu tabloda yoktur.", ""]
-    for provider, quota in QUOTAS.items():
+
+    def quotas(provider):
         try:
-            lines += [quota_line(row) for row in quota()] or [f"{provider} kota: bilgi yok"]
+            return [quota_line(row) for row in QUOTAS[provider]()] or [f"{provider} kota: bilgi yok"]
         except (OSError, RuntimeError, ValueError, LookupError, TypeError) as error:
-            lines.append(f"{provider} kota: okunamadı ({error})")
+            return [f"{provider} kota: okunamadı ({error})"]
+
+    with ThreadPoolExecutor(max(1, len(QUOTAS))) as pool:  # Each tool takes seconds to tell.
+        try:
+            running = [pool.submit(quotas, provider) for provider in QUOTAS]
+            while wait(running, timeout=0.5).not_done:  # Windows delivers Ctrl-C only between two waits.
+                pass
+        except BaseException:
+            cancel()  # The pool waits for the tools.
+            raise
+        lines += [line for future in running for line in future.result()]
     return "\n".join(lines)

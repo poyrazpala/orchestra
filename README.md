@@ -157,6 +157,8 @@ Choose a role, then pick a provider, model, and effort level. Model catalogs are
 | **OpenCode CLI** (`opencode`) | `opencode run --standalone` | `execution` only | Lists models from `opencode models` with no effort prompt. Write tasks use `--auto`; other tasks run under an agent that can only read. |
 | **Claude Code** (`claude`) | `claude -p` | All except `image_generation` and `computer_use` | Runs in restricted mode without your hooks, plugins, and MCP servers. Read-only tasks can only read and search the project. Write tasks run commands in Claude Code's sandbox: no network, no writes outside the project or to `.git`. Only `research` may open web pages. |
 
+Agents on Codex and Claude Code run with the usage statistics of these tools turned off, because both send them after the answer and make it wait up to 2 seconds. Your own chats keep their setting.
+
 Selecting **Kaydet** (Save) persists your role assignments to Codex user settings, hands the open chat over to the Chief, and applies to future sessions, which start with the Chief's model. To clear a role, open it, choose **Atamayı kaldır**, and save. A [fallback model](#the-chief-and-its-subagents) for a role is set with `orchestra roles`, not in the panel. Any explicit model specified in a prompt overrides the saved role assignment. Codex started with `--model` keeps that model until you save roles again.
 
 **Chief** (`chief`) and **Computer Use** are optional roles. The Chief runs on **Codex**, **Antigravity** (including Gemini models), or **Claude Code**, Computer Use on Codex or Antigravity.

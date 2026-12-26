@@ -43,7 +43,7 @@ class Case(unittest.TestCase):
         self.calls, self.measured, self.left, self.script = [], [], {}, {}
         quotas = {provider: lambda provider=provider: self.quota(provider) for provider in usage.QUOTAS}
         for target in (patch.dict(os.environ, ORCHESTRA_HOME=str(self.folder / "home")), patch.dict(usage.QUOTAS, quotas),
-                       patch.object(agents, "run_task", self.run_task), patch.object(agents, "_note", lambda text: None)):
+                       patch.object(fallback, "CHECK", 0), patch.object(agents, "run_task", self.run_task), patch.object(agents, "_note", lambda text: None)):
             target.start()
             self.addCleanup(target.stop)
         self.assign_spare()
@@ -387,6 +387,17 @@ class WhatCountsAsSpent(Case):
         self.assertIsNotNone(fallback.spent(FREE))
         with patch.object(fallback.time, "time", return_value=time.time() + fallback.RETRY + 1):
             self.assertIsNone(fallback.spent(FREE))
+
+    def test_spent_quota_is_not_measured_for_every_message(self):
+        self.spend()
+        self.give()
+        before = len(self.measured)
+        with patch.object(fallback, "CHECK", 300):
+            self.assertIsNotNone(fallback.spent(SONNET))
+            self.assertEqual(len(self.measured), before)
+            with patch.object(fallback.time, "time", return_value=time.time() + 301):
+                self.assertIsNotNone(fallback.spent(SONNET))
+        self.assertEqual(len(self.measured), before + 1)
 
     def test_note_is_measured_again_and_trusted_when_that_fails(self):
         self.spend()
