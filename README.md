@@ -211,22 +211,94 @@ A model gets the files of a program in its message and returns the finished file
 
 ### Benchmark Results and Suggested Roles
 
-The Claude aliases stood for Opus 5.6, Sonnet 5.6, and Haiku 5.5. Every candidate answered the same 30 questions, six for each of the five roles. GPT models are not measured completely yet, and Claude Fable is missing because it needed paid usage credits on the plan in use.
+The Claude aliases stood for Opus 5.6, Sonnet 5.6, and Haiku 5.5. Three finalists per role and provider also did the [hard tasks](#hard-tasks) of their role, each task twice. Below every model are its share of passed checks and its average time per hard task:
 
-| Role | Suggestion | Cheaper | On Gemini |
-| --- | --- | --- | --- |
-| `chief` | `opus` `xhigh` | `sonnet` `medium` | `gemini-4-hydrogen-low` |
-| `reasoning` | `opus` `high` | `sonnet` `medium` | `gemini-helium-low` |
-| `execution` | `sonnet` `medium` | – | `gemini-helium-low` |
-| `debugging` | `opus` `medium` | `sonnet` `medium` | `gemini-4-hydrogen-low` |
-| `testing` | `sonnet` `medium` | – | `gemini-helium-low` |
+| Role | Suggestion | Cheaper | On Gemini | On GPT |
+| --- | --- | --- | --- | --- |
+| `chief` | `opus` `xhigh`<br>100%, 14 s | `opus` `low`<br>100%, 11 s | `gemini-4-hydrogen-low`<br>100%, 15 s | `gpt-6.1-terra` `low`<br>100%, 17 s |
+| `reasoning` | `opus` `medium`<br>100%, 31 s | `sonnet` `low`<br>94%, 29 s | `gemini-helium-low`<br>88%, 25 s | `gpt-6-sol` `low`<br>88%, 64 s |
+| `execution` | `sonnet` `medium`<br>100%, 24 s | – | `gemini-4-carbon-low`<br>100%, 22 s | – |
+| `debugging` | `opus` `medium`<br>100%, 49 s | `sonnet` `medium`<br>100%, 49 s | `gemini-4-carbon-low`<br>97%, 37 s | `gpt-6.2-sol` `low`<br>94%, 49 s |
+| `testing` | `opus` `medium`<br>96%, 37 s | – | `gemini-helium-low`<br>88%, 20 s | – |
 
-- The benchmark has no questions for `research`, `image_generation`, and `computer_use`.
-- `opus` `medium` has the best score. `sonnet` `medium` is about as fast, and its list price per call is roughly 40% lower, so it is the suggestion for the roles that get the most work.
-- `gemini-4-carbon-low` has the best Gemini score because it reports very few output tokens. The two models in the last column are faster.
-- **The questions are short and most models answer all of them.** The tables compare speed and token use. They do not show which model is better at long coding work, where a higher effort can pay off.
+- The benchmark has no tasks for `research`, `image_generation`, and `computer_use`.
+- `opus` `medium` passed every check in reasoning and debugging and was the best in testing. For the `chief`, `opus` `low` was just as correct and a little faster; `xhigh` is the suggestion because the Chief also judges the work of the others, which no task here measures.
+- `gemini-4-carbon-low` was the most accurate Gemini model in reasoning too (94%), but it took 193 seconds per task.
+- **No GPT model is suggested for `execution` and `testing`.** The finalists there are light Luna models, because the matrix picks them by speed and tokens once the answers are correct. Only `gpt-5.6-luna` `max` solved both execution tasks every time, and it took five minutes for each. The stronger GPT models have not done the hard tasks.
+- Four answers per row are few. Small differences between two models mean nothing.
 
-The score gives time and output tokens the same weight, and 100 is the best possible value within one table. Candidates with a wrong or missing answer, also in the repeated finalist rounds, get none. Do not compare the two tables with each other: the times include the start of each CLI and the connection.
+The score is 60% correct answers, 20% time, and 20% output tokens. The hard tasks count for 70% of each part and the easy questions of the matrix for 30%. Time and tokens are measured against the best finalist of the same role and provider, so **do not compare scores between the providers**. Two things were not equal: Codex could run commands in the easy questions, not in the hard tasks, and the calls to Codex and Antigravity also carried the global instructions of the computer they ran on.
+
+<details>
+<summary>Score sheet of the Claude finalists</summary>
+
+| Role | Model | Easy | Hard | Time | Output tokens | Score |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `chief` | `opus` `low` | 100% | 100% | 11 s | 1152 | 100 |
+| `chief` | `opus` `xhigh` | 100% | 100% | 14 s | 1664 | 93 |
+| `chief` | `haiku` `low` | 100% | 100% | 26 s | 5287 | 77 |
+| `reasoning` | `opus` `medium` | 100% | 100% | 31 s | 3612 | 96 |
+| `reasoning` | `sonnet` `low` | 100% | 94% | 29 s | 3869 | 88 |
+| `reasoning` | `sonnet` `high` | 100% | 100% | 46 s | 7434 | 82 |
+| `execution` | `opus` `low` | 87% | 100% | 26 s | 3185 | 97 |
+| `execution` | `sonnet` `medium` | 100% | 100% | 24 s | 3583 | 95 |
+| `execution` | `haiku` `medium` | 80% | 100% | 54 s | 13406 | 72 |
+| `debugging` | `opus` `medium` | 100% | 100% | 49 s | 6062 | 100 |
+| `debugging` | `sonnet` `medium` | 100% | 100% | 49 s | 7005 | 92 |
+| `debugging` | `opus` `xhigh` | 100% | 96% | 91 s | 11062 | 81 |
+| `testing` | `opus` `medium` | 100% | 96% | 37 s | 4072 | 88 |
+| `testing` | `haiku` `low` | 100% | 80% | 51 s | 12073 | 69 |
+| `testing` | `sonnet` `low` | 100% | 25% | 20 s | 2685 | 64 |
+
+</details>
+
+<details>
+<summary>Score sheet of the Gemini finalists</summary>
+
+| Role | Model | Easy | Hard | Time | Output tokens | Score |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `chief` | `gemini-4-hydrogen-low` | 100% | 100% | 15 s | 3185 | 95 |
+| `chief` | `gemini-4-carbon-low` | 100% | 100% | 34 s | 3455 | 90 |
+| `chief` | `gemini-4-hydrogen-medium` | 100% | 100% | 25 s | 6101 | 82 |
+| `reasoning` | `gemini-helium-low` | 100% | 88% | 25 s | 6439 | 89 |
+| `reasoning` | `gemini-4-carbon-low` | 100% | 94% | 193 s | 22447 | 77 |
+| `reasoning` | `gemini-4-hydrogen-low` | 100% | 81% | 74 s | 16886 | 71 |
+| `execution` | `gemini-4-carbon-low` | 100% | 100% | 22 s | 2170 | 93 |
+| `execution` | `gemini-helium-low` | 100% | 100% | 14 s | 3314 | 90 |
+| `execution` | `gemini-4-hydrogen-low` | 100% | 100% | 18 s | 3944 | 85 |
+| `debugging` | `gemini-4-carbon-low` | 100% | 97% | 37 s | 3544 | 92 |
+| `debugging` | `gemini-helium-low` | 100% | 93% | 25 s | 6520 | 84 |
+| `debugging` | `gemini-4-hydrogen-low` | 100% | 85% | 22 s | 5582 | 84 |
+| `testing` | `gemini-4-carbon-low` | 100% | 58% | 16 s | 1464 | 81 |
+| `testing` | `gemini-helium-low` | 100% | 88% | 20 s | 4868 | 78 |
+| `testing` | `gemini-helium-medium` | 100% | 74% | 60 s | 15728 | 61 |
+
+</details>
+
+<details>
+<summary>Score sheet of the GPT finalists</summary>
+
+| Role | Model | Easy | Hard | Time | Output tokens | Score |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `chief` | `gpt-6-sol` `low` | 100% | 94% | 14 s | 591 | 94 |
+| `chief` | `gpt-6.1-terra` `low` | 100% | 100% | 17 s | 434 | 93 |
+| `chief` | `gpt-5.6-luna` `low` | 100% | 72% | 22 s | 1069 | 74 |
+| `reasoning` | `gpt-6-sol` `low` | 100% | 88% | 64 s | 3378 | 74 |
+| `reasoning` | `gpt-5.6-luna` `high` | 93% | 81% | 332 s | 18282 | 62 |
+| `reasoning` | `gpt-6.1-terra` `low` | 100% | 12% | 24 s | 521 | 58 |
+| `execution` | `gpt-6-luna` `low` | 60% | 84% | 28 s | 1366 | 86 |
+| `execution` | `gpt-6-luna` `medium` | 60% | 78% | 29 s | 1443 | 82 |
+| `execution` | `gpt-5.6-luna` `max` | 87% | 100% | 298 s | 16406 | 64 |
+| `debugging` | `gpt-6.2-sol` `low` | 100% | 94% | 49 s | 2280 | 96 |
+| `debugging` | `gpt-6-sol` `low` | 100% | 91% | 47 s | 2425 | 94 |
+| `debugging` | `gpt-5.6-luna` `low` | 87% | 77% | 47 s | 2455 | 84 |
+| `testing` | `gpt-6-luna` `low` | 73% | 39% | 15 s | 673 | 69 |
+| `testing` | `gpt-6-luna` `medium` | 73% | 24% | 15 s | 684 | 60 |
+| `testing` | `gpt-5.6-luna` `low` | 100% | 24% | 31 s | 1575 | 48 |
+
+</details>
+
+Every Claude and Gemini model also answered the same 30 easy questions, six for each of the five roles. These two tables compare speed and token use: time and output tokens have the same weight, 100 is the best possible value within one table, and a candidate with a wrong or missing answer gets no score. All 53 combinations of GPT model and effort answered their 15 screening questions correctly. Claude Fable is missing because it needed paid usage credits on the plan in use.
 
 <details>
 <summary>All Claude results</summary>
