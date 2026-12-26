@@ -10,9 +10,10 @@ import subprocess
 import sys
 from tempfile import NamedTemporaryFile, mkdtemp
 
-from core import agents, doctor, live, panel, system, usage
+from core import agents, doctor, fallback, live, panel, system, usage
 from core.providers import Session, cancel, claude_names, list_models, model_options, run_task
 from hooks import agy_hook, claude_hook
+from hooks.agy_hook import agent_name
 
 
 PROVIDERS = ("codex", "antigravity", "opencode", "claude")
@@ -20,7 +21,7 @@ TOOL_ROLES = ("research", "image_generation", "computer_use")
 ROLES = ("chief", "reasoning", "execution", "debugging", "testing", *TOOL_ROLES)
 # Tools that keep a role profile of their own, and the hook that brings it into their chats. Codex has its panel.
 HOSTS = {"antigravity": agy_hook, "claude": claude_hook}
-HOST_NAMES = {"antigravity": "Antigravity", "claude": "Claude Code"}
+HOST_NAMES = {"antigravity": "Antigravity", "claude": "Claude Code", "codex": "Codex"}
 OLD_CHIEF = "chef"  # Name of the chief role in plans and profiles saved before it was renamed.
 ANALYSIS_MODEL = "gpt-6.2-astra"
 WRITING_MODEL = "gpt-6.2-sol"
@@ -142,7 +143,7 @@ def save_profile(host, path, state):
     return normalized
 
 
-def format_profile(host, state):
+def format_profile(host, state, spares=None):
     if state["active"] and state["roles"]:
         status = "Etkin"
     elif state["roles"] and state["paused_by"] == "model":
@@ -154,15 +155,16 @@ def format_profile(host, state):
     lines = [
         f"{HOST_NAMES[host]} Orchestra: {status}",
         "",
-        "| # | Rol | Sağlayıcı | Model | Efor |",
-        "| --- | --- | --- | --- | --- |",
+        "| # | Rol | Sağlayıcı | Model | Efor |" + (" Yedek |" if spares else ""),
+        "| --- | --- | --- | --- | --- |" + (" --- |" if spares else ""),
     ]
     # `opus` alone does not say which version runs.
     names = claude_names() if any(selection["provider"] == "claude" for selection in state["roles"].values()) else {}
     for index, role in enumerate(ROLES, start=1):
         selection = state["roles"].get(role)
+        spare = f" {agent_name(spares[role]) if role in spares else '—'} |" if spares else ""
         if not selection:
-            lines.append(f"| {index} | `{role}` | — | Atanmadı | — |")
+            lines.append(f"| {index} | `{role}` | — | Atanmadı | — |{spare}")
             continue
         if selection.get("effort"):
             effort = f"`{selection['effort']}`"
@@ -172,14 +174,50 @@ def format_profile(host, state):
             effort = "varsayılan"
         version = names.get(selection["model"]) if selection["provider"] == "claude" else None
         model = f"`{selection['model']}`" + (f" ({version})" if version else "")
-        lines.append(f"| {index} | `{role}` | `{selection['provider']}` | {model} | {effort} |")
+        lines.append(f"| {index} | `{role}` | `{selection['provider']}` | {model} | {effort} |{spare}")
     return "\n".join(lines)
 
 
+def print_roles(args, host, state):
+    spares = {} if args.file else fallback.load().get(host, {})  # They go with a tool, not with a file.
+    if args.json:
+        print(json.dumps({**state, **({"fallbacks": spares} if spares else {})}, ensure_ascii=False))
+    else:
+        print(format_profile(host, state, spares))
+
+
+def handle_fallback_command(args, host):
+    require(not args.file, "--fallback ile --file birlikte kullanılamaz.")
+    state = load_codex_profile() if host == "codex" else load_profile(HOSTS[host].profile_path())
+    spares = fallback.load().get(host, {})
+    if args.roles_action == "set":
+        require(args.role != "chief", "chief için yedek atanamaz: sohbetin geçmişi başka bir modele taşınamaz.")
+        selection = {"provider": args.provider, "model": args.model}
+        if args.effort:
+            selection["effort"] = args.effort
+        validate_role_models({args.role: selection})
+        main = state["roles"].get(args.role)
+        require(not main or fallback.model_name(selection) != fallback.model_name(main),
+                f"{args.role} için yedek asıl seçimle aynı model olamaz. Kota aynıdır, efor farkı yetmez.")
+        spares[args.role] = selection
+    else:
+        spares.pop(args.role, None)
+    fallback.save(host, spares)
+    print_roles(args, host, {"paused_by": None, **state})
+    return 0
+
+
 def handle_roles_command(args):
+    require(args.host != "codex" or args.fallback,
+            "Codex rolleri /orchestra panelinden seçilir. Burada yalnız yedek atanır: roles set veya unset ... --fallback.")
+    if args.fallback:
+        # Unlike the roles, the fallbacks of Codex are not set in its panel.
+        inside_codex = set(agents.open_chats()) == {"codex"}
+        return handle_fallback_command(args, args.host or ("codex" if inside_codex else profile_host()))
     host = profile_host(args.host)
     path = args.file.expanduser().resolve() if args.file else HOSTS[host].profile_path()
     state = load_profile(path)
+    fallback.load()  # A damaged file is reported before anything is changed.
     action = args.roles_action
 
     if action == "show":
@@ -193,6 +231,8 @@ def handle_roles_command(args):
         state["active"] = True
         state["paused_by"] = None
         state = save_profile(host, path, state)
+        if not args.file and fallback.drop_same(host, args.role, selection):
+            print(f"Not  {args.role} yedeği silindi: artık asıl modelle aynı.", file=sys.stderr)
     elif action == "unset":
         state["roles"].pop(args.role, None)
         if not state["roles"]:
@@ -210,11 +250,11 @@ def handle_roles_command(args):
         state = save_profile(host, path, state)
     elif action == "clear":
         state = save_profile(host, path, {"active": False, "paused_by": None, "roles": {}})
+        if not args.file:
+            fallback.save(host, {})
 
-    if args.json:
-        print(json.dumps(state, ensure_ascii=False))
-    else:
-        print(format_profile(host, state))
+    print_roles(args, host, state)
+    if not args.json:
         if state["active"] and not HOSTS[host].is_installed():
             print("Not  Kanca kurulu değil. Sohbet Chief'e bağlanmaz ve /model seçimi Orchestra'yı duraklatmaz. "
                   f"Kurmak için: orchestra hook install --host {host}", file=sys.stderr)
@@ -235,7 +275,7 @@ def handle_agent_command(args):
         print(agents.ask_chief(chat, state["roles"], workspace, args.note, **options))
     else:
         require(text_field(args.message), "Mesaj boş olamaz.")
-        print(agents.send(chat, role, state["roles"][role], workspace, args.message, **options))
+        print(agents.assign(chat, role, state["roles"][role], workspace, args.message, **options))
     return 0
 
 
@@ -246,7 +286,11 @@ def handle_doctor_command():
             profiles[tool] = load_codex_profile() if tool == "codex" else load_profile(HOSTS[tool].profile_path())
         except (OSError, ValueError) as error:
             profiles[tool] = error
-    text, works = doctor.report(profiles)
+    try:
+        spares = fallback.load()
+    except (OSError, ValueError) as error:
+        spares = error
+    text, works = doctor.report(profiles, spares)
     print(text)
     return 0 if works else 1
 
@@ -635,9 +679,10 @@ def main():
         help="Antigravity ve Claude Code için bağımsız Orchestra rol atamalarını ve durumunu yönet.",
     )
     host_help = "Profilin ait olduğu araç. Varsayılan: Claude Code sohbetinde claude, başka yerde antigravity."
-    roles.add_argument("--host", choices=tuple(HOSTS), default=None, help=host_help)
+    roles.add_argument("--host", choices=(*HOSTS, "codex"), default=None, help=host_help)
     roles.add_argument("--file", type=Path, default=None, help="Profil JSON dosya yolu.")
     roles.add_argument("--json", action="store_true", help="Çıktıyı JSON olarak göster.")
+    roles.set_defaults(fallback=False)
     roles_sub = roles.add_subparsers(dest="roles_action", required=True)
     roles_sub.add_parser("show", help="Mevcut rol atamalarını ve etkin/duraklatılmış durumunu göster.")
     roles_set = roles_sub.add_parser("set", help="Bir role sağlayıcı ve model ata ve Orchestra'yı etkinleştir.")
@@ -645,8 +690,11 @@ def main():
     roles_set.add_argument("provider", choices=PROVIDERS)
     roles_set.add_argument("model")
     roles_set.add_argument("--effort", default=None)
+    spare_help = "Asıl atamayı değil, kotası bitince çalışacak yedek modeli değiştir."
+    roles_set.add_argument("--fallback", action="store_true", help=spare_help)
     roles_unset = roles_sub.add_parser("unset", help="Bir rolün atamasını kaldır.")
     roles_unset.add_argument("role", type=role_name, choices=ROLES)
+    roles_unset.add_argument("--fallback", action="store_true", help=spare_help)
     roles_pause = roles_sub.add_parser("pause", help="Kayıtlı rolleri koruyarak Orchestra'yı duraklat.")
     roles_pause.add_argument("--reason", default="model", help="Duraklatma nedeni (varsayılan: model).")
     roles_sub.add_parser("resume", help="Duraklatılmış Orchestra rol atamalarını yeniden etkinleştir.")
@@ -671,7 +719,7 @@ def main():
     watching.add_argument("--once", action="store_true", help="Bir kez yaz ve çık.")
     commands.add_parser("doctor", help="Kurulumu, rolleri, modelleri ve kotaları denetle. Model çağırmaz.")
     for sub in roles_sub.choices.values():
-        sub.add_argument("--host", choices=tuple(HOSTS), default=argparse.SUPPRESS, help=host_help)
+        sub.add_argument("--host", choices=(*HOSTS, "codex"), default=argparse.SUPPRESS, help=host_help)
         sub.add_argument("--file", type=Path, default=argparse.SUPPRESS, help="Profil JSON dosya yolu.")
         sub.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Çıktıyı JSON olarak göster.")
     args = parser.parse_args()

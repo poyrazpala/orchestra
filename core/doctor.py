@@ -80,6 +80,11 @@ def check_profile(tool, state):
     return rows
 
 
+def check_fallbacks(spares):
+    """Only reached when the file of the fallbacks cannot be read."""
+    return [(PROBLEM, str(spares), "")]
+
+
 def check_models(provider, choices):
     """Does the provider still offer every model that a role uses?"""
     entries = _antigravity_model_entries(list_models(provider)) if provider == "antigravity" else None
@@ -99,7 +104,9 @@ def check_models(provider, choices):
         elif effort and efforts[model] and effort not in efforts[model]:
             problem = f"{model} {effort} eforunu desteklemiyor."
         if problem:
-            rows.append((PROBLEM, f"{tool} {role}: {problem}", "/orchestra ile başka model seç."))
+            hint = ("orchestra roles set ROL SAĞLAYICI MODEL --fallback ile başka yedek seç." if role.endswith(" yedeği")
+                    else "/orchestra ile başka model seç.")
+            rows.append((PROBLEM, f"{tool} {role}: {problem}", hint))
     return rows or [(OK, f"{provider}: rollerin modelleri katalogda", "")]
 
 
@@ -124,20 +131,25 @@ def check_quota(provider):
     return [(WARNING if row["left"] < LOW_QUOTA else OK, usage.quota_line(row), "") for row in usage.QUOTAS[provider]()]
 
 
-def report(profiles):
+def report(profiles, spares):
     """Run every check and return the text and whether Orchestra can work.
 
     `profiles` holds for each tool its saved roles, or the error that came up while reading them.
+    `spares` holds the fallback models by tool and role, or such an error.
     """
     choices = [(tool, role, selection["provider"], selection["model"], selection.get("effort"))
                for tool, state in profiles.items() if not isinstance(state, Exception)
                for role, selection in state["roles"].items()]
+    broken = isinstance(spares, Exception)
+    choices += [(tool, f"{role} yedeği", selection["provider"], selection["model"], selection.get("effort"))
+                for tool, roles in ({} if broken else spares).items() for role, selection in roles.items()]
     used = {provider for _, _, provider, _, _ in choices}
     checks = [*(("Araç", check_tool, provider, provider in used) for provider in ("codex", "antigravity", "opencode", "claude")),
               ("Panel", check_panel),
               *(("Roller", check_profile, tool, state) for tool, state in profiles.items()),
               *(("Modeller", check_models, provider, [(tool, role, model, effort) for tool, role, its, model, effort in choices
                                                       if its == provider]) for provider in sorted(used)),
+              *([("Yedekler", check_fallbacks, spares)] if broken else []),
               ("Skill'ler", check_skills), ("Kayıt", check_storage),
               *(("Kota", check_quota, provider) for provider in sorted(used & set(usage.QUOTAS)))]
 

@@ -68,6 +68,18 @@ Two commands carry the messages. The models run them inside a Codex, Antigravity
 - If you start one tool from inside a chat of another, both chats are visible to the command. `--host codex`, `--host antigravity`, or `--host claude` names the right one.
 - The sessions are recorded under `~/.orchestra/chats/` and forgotten after 30 days without use.
 
+**A role can have a fallback model** for when the quota of its own is spent. You choose it; Orchestra never picks one. It cannot be the model of the role itself, whatever the effort, and it is removed when the role gets that model.
+
+```sh
+./orchestra roles set execution antigravity gemini-4-carbon-high --fallback --host claude
+./orchestra roles unset execution --fallback --host claude
+```
+
+- The fallback takes over only when the provider reports a limit and its quota is measured as spent. A passing rate limit and other errors come back as before. OpenCode has no quota to measure, so only a message that says that a limit or quota is used up counts there.
+- The fallback has a session of its own and does not know the earlier messages. If the model that has worked so far did something in this chat, the message comes back and the Chief is asked to tell the whole task anew. The same happens on the way back once the quota is new, and to every message to the role that was already on its way. `--new` skips this.
+- Each answer of a fallback ends with a line that says so.
+- `--host codex` is allowed here, for the roles that a Codex chat runs with `orchestra agent`. Native Codex subagents and the Chief have no fallback.
+
 A session grows with every message, and each step reads all of it again. Once a step of an agent reads more than 100,000 tokens, Orchestra adds a line to its answer that says so, and again after another 50,000, so that the Chief can start unrelated work with `--new`.
 
 Two safeguards do not depend on what an agent says or remembers:
@@ -102,7 +114,7 @@ Orchestra starts other tools, and each of them has limits of its own. A blocked 
 | An agent cannot commit | Codex, Antigravity, and Claude Code keep agents out of `.git`. | Commit from the open chat or your terminal. |
 | An Antigravity agent answers that a tool needed permission, or ends with an empty answer | It runs without a window, so nobody can be asked. | Send the step to another role or do it in the chat. |
 | A model fails at its first message, such as Fable with *requires usage credits* | Your plan does not include it, although the CLI lists it. | Assign another model to the role. |
-| Every message to a provider fails | Its quota is spent. | `./orchestra usage` shows when it starts anew. |
+| Every message to a provider fails | Its quota is spent. | `./orchestra usage` shows when it starts anew. A [fallback model](#the-chief-and-its-subagents) keeps a role working meanwhile. |
 
 #### Claude Code Auto Mode
 
@@ -131,7 +143,7 @@ Choose a role, then pick a provider, model, and effort level. Model catalogs are
 | **OpenCode CLI** (`opencode`) | `opencode run --standalone` | `execution` only | Lists models from `opencode models` with no effort prompt. Write tasks use `--auto`; other tasks run under an agent that can only read. |
 | **Claude Code** (`claude`) | `claude -p` | All except `image_generation` and `computer_use` | Runs in restricted mode without your hooks, plugins, and MCP servers. Read-only tasks can only read and search the project. Write tasks run commands in Claude Code's sandbox: no network, no writes outside the project or to `.git`. Only `research` may open web pages. |
 
-Selecting **Kaydet** (Save) persists your role assignments to Codex user settings, hands the open chat over to the Chief, and applies to future sessions, which start with the Chief's model. To clear a role, open it, choose **Atamayı kaldır**, and save. Any explicit model specified in a prompt overrides the saved role assignment. Codex started with `--model` keeps that model until you save roles again.
+Selecting **Kaydet** (Save) persists your role assignments to Codex user settings, hands the open chat over to the Chief, and applies to future sessions, which start with the Chief's model. To clear a role, open it, choose **Atamayı kaldır**, and save. A [fallback model](#the-chief-and-its-subagents) for a role is set with `orchestra roles`, not in the panel. Any explicit model specified in a prompt overrides the saved role assignment. Codex started with `--model` keeps that model until you save roles again.
 
 **Chief** (`chief`) and **Computer Use** are optional roles. The Chief runs on **Codex**, **Antigravity** (including Gemini models), or **Claude Code**, Computer Use on Codex or Antigravity.
 
@@ -388,6 +400,7 @@ Manage Antigravity's independent role profile from the terminal with `orchestra 
 ./orchestra roles set execution opencode opencode/big-pickle
 ./orchestra roles set execution codex gpt-5.4 --effort high
 ./orchestra roles set reasoning antigravity gemini-4-neon-high
+./orchestra roles set reasoning codex gpt-5.4 --fallback
 ./orchestra roles pause --reason model
 ./orchestra roles resume
 ./orchestra roles clear

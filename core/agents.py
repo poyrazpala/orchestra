@@ -8,6 +8,7 @@ for, and prints its answer.
 """
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import contextmanager, suppress
+from datetime import datetime
 from itertools import groupby
 import json
 import os
@@ -18,7 +19,7 @@ import sys
 import threading
 import time
 
-from core import live, system, usage
+from core import fallback, live, system, usage
 from core.providers import CATALOG_TIMEOUT, Session, _invoke, cancel, cancelled, run_task
 from hooks.agy_hook import agent_name, chat_folder, chief_rules, roster
 
@@ -195,14 +196,15 @@ def _growth(role, saved):
             f"({saved['messages']} mesaj). Sonraki iş bununla ilgili değilse --new daha ucuz.")
 
 
-def send(chat, role, selection, workspace, message, *, opening=AGENT_OPENING, facts=None, write=False, new=False):
+def send(chat, role, selection, workspace, message, *, opening=AGENT_OPENING, facts=None, write=False, new=False,
+         session_name=None):
     """Give an agent a message in the session that it already has in this chat and return its answer.
 
     The opening goes out with the first message only, a fact in it also when it has changed.
     """
     facts = {"permission": PERMISSION[write], **(facts or {})}
     agent = {"provider": selection["provider"], "model": selection["model"]}
-    with _turn(chat / f"{role}.json") as handle:
+    with _turn(chat / f"{session_name or role}.json") as handle:
         try:
             saved = json.loads(handle.read())
             folder = Path(saved["folder"])
@@ -226,7 +228,10 @@ def send(chat, role, selection, workspace, message, *, opening=AGENT_OPENING, fa
             saved["facts"] = facts if session.id else None  # Without an id the next message starts over.
         except RuntimeError as error:
             hint = " Oturum artık açılmıyorsa --new ile yenisini başlat." if saved["session"] else ""
-            raise RuntimeError(f"{role}: {error}{hint}{_changes(before, folder)}") from error
+            changes = _changes(before, folder)
+            failure = RuntimeError(f"{role}: {error}{hint}{changes}")
+            failure.changes = changes
+            raise failure from error
         finally:
             usage.record(chat.parent.name, role, selection, time.monotonic() - started, session.tokens, answer is not None)
             saved.update(session=session.id, counted=session.counted)
@@ -247,8 +252,136 @@ def send(chat, role, selection, workspace, message, *, opening=AGENT_OPENING, fa
         return answer + _changes(before, folder) + warning
 
 
+def _has_session(path):
+    try:
+        return bool(json.loads(path.read_text(encoding="utf-8"))["session"])
+    except (OSError, ValueError, LookupError, TypeError):
+        return False
+
+
+def _keep(handle, route):
+    handle.seek(0)
+    handle.truncate()
+    json.dump(route, handle, ensure_ascii=False)
+    handle.flush()
+
+
+def assign(chat, role, selection, workspace, message, *, write=False, new=False, arrived=None):
+    """send() for a subagent, whose role may have a fallback model for when the quota is spent.
+
+    A model that takes over does not know what the other one was told. Once that one has done work in
+    this chat, the message is sent back so that the Chief tells the whole task anew. So is every message that
+    was already on its way then: `arrived` is when the Chief sent it.
+    """
+    arrived = arrived or time.time()
+    host = chat.parent.name
+    if fallback.drop_same(host, role, selection):
+        _note(f"{role} yedeği silindi: artık asıl modelle aynı.")
+    spare = fallback.load().get(host, {}).get(role)
+    names = {"main": role, "spare": f"{role}.fallback"}
+    with _turn(chat / f"{role}.route") as handle:
+        if cancelled():
+            raise RuntimeError("Çalışma iptal edildi.")
+        try:
+            route = json.loads(handle.read())
+            route["slot"], route["history"]
+        except (ValueError, LookupError, TypeError):
+            route = {"slot": "main", "history": _has_session(chat / f"{role}.json")}
+        handed = route.get("handed")  # When the Chief was last told of another model, and in which words.
+        if handed and arrived < handed[0] and not new:
+            raise RuntimeError(handed[1])
+        main_spent = spare and fallback.spent(selection)
+        slot = "spare" if main_spent else "main"
+
+        def both(spare_spent, changes=""):
+            return RuntimeError(f"{role}: {fallback.model_name(selection)} ve yedek {agent_name(spare)} kotaları bitti. "
+                                f"{fallback.state(selection, main_spent)}, {fallback.state(spare, spare_spent)}.{changes}")
+
+        def hand_over(to, changes=""):
+            """Note that the other model is next and return the message that says why this one was not sent."""
+            if to == "spare":
+                why = (f"{fallback.model_name(selection)} kotası bitti"
+                       + (f" ({datetime.fromtimestamp(main_spent['resets']):%d.%m %H:%M} yenilenir)"
+                          if main_spent["resets"] else "")
+                       + f". Yedek {agent_name(spare)} hazır ama bu sohbetteki önceki mesajları bilmiyor.")
+                target = "yedeğe"
+            else:
+                renewed = spare and route.get("instead_of") == fallback.model_name(selection)
+                why = (f"{fallback.model_name(selection)} " + ("kotası yenilendi." if renewed else "çalışacak.")
+                       + " Yedeğin bu arada yaptıklarını bilmiyor.")
+                target = "asıl modele"
+            text = f"{role}: {why} İşi baştan ve eksiksiz anlatarak yeniden gönder, {target} gidecek.{changes}"
+            nonlocal handed
+            handed = [time.time(), text]
+            keep(to, False)
+            return RuntimeError(text)
+
+        def keep(to, history):
+            _keep(handle, {"slot": to, "history": history, "handed": handed, "instead_of": fallback.model_name(selection),
+                           "spare": spare and fallback.model_name(spare)})
+
+        def run(to, text):
+            """Send to one of the two and note who has had the role's last message."""
+            chosen = selection if to == "main" else spare
+            history = route["history"] and route["slot"] == to and not new
+            done = quota = False
+            if new:  # A fresh start holds for both.
+                (chat / f"{names['spare' if to == 'main' else 'main']}.json").unlink(missing_ok=True)
+            try:
+                answer = send(chat, role, chosen, workspace, text, write=write, new=new, session_name=names[to])
+                done = True
+                return answer
+            except RuntimeError as error:
+                quota = not cancelled() and fallback.exhausted(chosen, error.__cause__)
+                error.quota = quota
+                raise
+            finally:
+                keep(to, history or done or not quota and _has_session(chat / f"{names[to]}.json"))
+
+        if main_spent and (spare_spent := fallback.spent(spare)):
+            raise both(spare_spent)
+        changed = route["slot"] != slot or slot == "spare" and route.get("spare") != fallback.model_name(spare)
+        if changed and route["history"] and not new:
+            raise hand_over(slot)
+
+        partial = ""
+        if slot == "main":
+            try:
+                return run("main", message)
+            except RuntimeError as error:
+                main_spent = error.quota
+                if not main_spent or cancelled():
+                    raise
+                if not spare:
+                    hint = f"orchestra roles set {role} SAĞLAYICI MODEL --fallback --host {host}"
+                    raise RuntimeError(f"{error}\nYedek model atamak için: {hint}") from error
+                changes = error.changes if "değişen dosyalar" in error.changes or "HEAD artık" in error.changes else ""
+                if spare_spent := fallback.spent(spare):
+                    raise both(spare_spent, changes) from error
+                if route["history"] and route["slot"] == "main" and not new:
+                    raise hand_over("spare", changes) from error
+                if changes:
+                    partial = (f"\n\n[orchestra] {fallback.model_name(selection)} kotası bitince işi yarıda bıraktı."
+                               f"{changes.replace(chr(10) * 2 + '[orchestra]', '')}")
+                    message = f"{partial.strip()}\nMevcut değişiklikleri incele ve işi tamamla.\n\n{message}"
+                _note(f"{role}: {fallback.state(selection, main_spent)}, yedeğe geçiliyor")
+
+        if cancelled():
+            raise RuntimeError(f"Çalışma iptal edildi.{partial}")
+        try:
+            answer = run("spare", message)
+        except RuntimeError as error:
+            if spare_spent := error.quota:
+                raise both(spare_spent, partial + error.changes) from error
+            raise RuntimeError(f"{error}{partial}") from error
+        return (f"{answer}{partial}\n\n[orchestra] Bu işi yedek yaptı: {agent_name(spare)}. "
+                f"{fallback.state(selection, main_spent)}.")
+
+
 def _delegate(chat, roles, workspace, orders, write):
     """Run the work that the Chief gave out and return the results for it, in the same order."""
+    arrived = time.time()  # All of it was written before any of it had an answer.
+
     def run(order):
         role, options, message = order
         try:
@@ -256,8 +389,8 @@ def _delegate(chat, roles, workspace, orders, write):
                 raise ValueError("Bu role model atanmamış. İşi kendin yap veya listedeki bir role ver.")
             if options.get("write") == "true" and not write:
                 raise ValueError("Kullanıcının mesajı salt okunur iletildi. Değişiklik gerekiyorsa kullanıcıdan izin iste.")
-            answer = send(chat, role, roles[role], workspace, message, write=options.get("write") == "true",
-                          new=options.get("new") == "true")
+            answer = assign(chat, role, roles[role], workspace, message, write=options.get("write") == "true",
+                          new=options.get("new") == "true", arrived=arrived)
             return f'<result role="{role}">\n{answer}\n</result>'
         except (ValueError, RuntimeError, OSError) as error:
             _note(f"{role} başarısız: {error}")

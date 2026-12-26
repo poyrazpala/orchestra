@@ -160,6 +160,9 @@ def _invoke(
     command = Path(args[0]).stem  # On Windows the name ends in .exe or .cmd.
     seen = session and session.seen
     stdout, threads, output, errors = "", [], [], []
+    stopped = f"{command} başlatılmadı, çalışma iptal edildi."
+    if _cancelled:
+        raise RuntimeError(stopped)
     try:
         with system.Program(
             args,
@@ -175,7 +178,7 @@ def _invoke(
             _running.add(process)
             try:
                 if _cancelled:
-                    raise RuntimeError(f"{command} başlatılmadı, çalışma iptal edildi.")
+                    raise RuntimeError(stopped)
                 if seen:
                     _follow(process, prompt, seen, timeout, threads, output, errors)
                     stdout, stderr = "".join(output), "".join(errors)
@@ -203,10 +206,19 @@ def _invoke(
     return subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
 
 
-def _process_error(result: subprocess.CompletedProcess[str], detail: str = "") -> RuntimeError:
+class ProviderError(RuntimeError):
+    """A failure that the tool reports itself. `own` is its text without anything that the agent has said."""
+
+    def __init__(self, message: str, own: str) -> None:
+        super().__init__(message)
+        self.own = own
+
+
+def _process_error(result: subprocess.CompletedProcess[str], detail: str = "", own: str | None = None) -> RuntimeError:
     command = Path(result.args[0]).stem
     details = detail or result.stderr.strip() or result.stdout.strip()
-    return RuntimeError(f"{command} çalıştırma hatası ({result.returncode}): {details[-1200:]}")
+    return ProviderError(f"{command} çalıştırma hatası ({result.returncode}): {details[-1200:]}",
+                         f"{detail if own is None else own}\n{result.stderr}")
 
 
 def _json_events(output: str):
@@ -647,6 +659,8 @@ def _antigravity_payload(result: subprocess.CompletedProcess[str], stream: bool)
     if stream and isinstance(payload, dict):
         payload = payload.get("result")
     if not isinstance(payload, dict):
+        if result.returncode:
+            raise _process_error(result)
         raise RuntimeError("Antigravity JSON çıktısı beklenen yapıda değil.")
     status = payload.get("status")
     if result.returncode or status != "SUCCESS":
@@ -739,7 +753,7 @@ def _run_opencode(task: dict, workspace: Path, prompt: str, session: Session | N
     if result.returncode:
         raise _process_error(result, error_detail)
     if error_detail:
-        raise RuntimeError(f"opencode çalıştırma hatası: {error_detail}")
+        raise ProviderError(f"opencode çalıştırma hatası: {error_detail}", error_detail)
     response = "".join(parts).strip()
     if not response:
         if not saw_json and result.stdout.strip():
@@ -802,7 +816,9 @@ def _run_claude(task: dict, workspace: Path, prompt: str, session: Session | Non
     answer = answer.strip() if isinstance(answer, str) else ""
     if result.returncode or outcome.get("is_error"):
         errors = outcome.get("errors")
-        raise _process_error(result, answer or ("; ".join(map(str, errors)) if isinstance(errors, list) else ""))
+        errors = "; ".join(map(str, errors)) if isinstance(errors, list) else ""
+        # Without `is_error` the result is what the agent has said.
+        raise _process_error(result, answer or errors, f"{answer if outcome.get('is_error') else ''}\n{errors}")
     if not outcome:
         raise RuntimeError("Claude çıktısı JSON olarak okunamadı.")
     if not answer:

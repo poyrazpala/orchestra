@@ -36,6 +36,8 @@ Run both commands outside the sandbox, since they need the network and the provi
 
 After a `--write` message the answer ends with an `[orchestra]` line that names the files Git saw changing. It is measured, not written by the agent: when it contradicts the agent's report, trust the line and ask the agent about it.
 
+A role may have a fallback model that the user has chosen, for when the quota of its own is spent: `orchestra roles set ROLE PROVIDER MODEL --fallback --host TOOL` and `orchestra roles unset ROLE --fallback --host TOOL`, where TOOL may also be `codex`. Never assign one on your own. When a command answers that the other model does not know the earlier messages, send the whole task again with everything that model needs. An answer that ends with `[orchestra] Bu işi yedek yaptı` came from the fallback.
+
 When the user asks what the roles have used or how much quota is left, or writes `/orchestra usage`, run `orchestra usage` and show its output. When something in Orchestra does not work, or the user writes `/orchestra doctor`, run `orchestra doctor` first and show what it found. When the user asks what the agents are doing, or writes `/orchestra watch`, run `orchestra watch --once` and show its output. None of these calls a model or changes an assignment.
 
 ## Computer Use
@@ -64,7 +66,7 @@ If the user switches models with `/model` after setting up Orchestra, **Orchestr
 
 Use only the roles relevant to the request. A task-specific selection overrides its saved role selection. Honor the specified provider, exact model, and effort. The Chief does the work of unassigned roles itself.
 
-Check that the selected provider has the tools the task requires. Research that needs external sources requires source access, and image generation requires an image-generation tool. If the selected provider, model, effort, or tool is unavailable, report the limitation and keep the recorded assignment.
+Check that the selected provider has the tools the task requires. Research that needs external sources requires source access, and image generation requires an image-generation tool. If the selected provider, model, effort, or tool is unavailable, report the limitation and keep the recorded assignment. Only a fallback that the user has assigned may stand in, and Orchestra switches to it by itself.
 
 When the user explicitly asks to change model assignments in an existing file, edit only the requested assignments. When the user asks to see available models, resolve this skill's real path and use the checkout's `orchestra models codex`, `orchestra models antigravity`, `orchestra models opencode`, or `orchestra models claude`.
 

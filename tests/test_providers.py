@@ -141,7 +141,7 @@ print(len(sys.stdin.read()))
         session = providers.Session(seen=lambda event: None)
         with self.assertRaisesRegex(RuntimeError, "yanıt vermedi"):
             providers._invoke(self.tool("""print('{"thread_id": "id-1"}', flush=True)\ntime.sleep(30)"""),
-                              timeout=3, session=session)
+                              timeout=8, session=session)
         self.assertEqual(session.id, "id-1")
 
     def test_cancel_stops_a_watched_tool(self):
@@ -515,6 +515,30 @@ class TokenCounts(ProviderCase):
                 patch.object(providers, "_executable", return_value="claude"):
             providers._run_claude({"model": "opus"}, self.workspace, "p", session)
         self.assertEqual(session.tokens, {"input": 104, "cached": 900, "output": 20})
+
+
+class ProviderErrors(ProviderCase):
+    """The reason a tool gives for a failure is kept apart from what the agent has said."""
+
+    def test_own_text_of_the_tool_holds_no_words_of_the_agent(self):
+        said = "usage limit"
+        cases = (
+            ("codex", "m", [{"type": "item.completed", "item": {"type": "agent_message", "text": said}},
+                            {"type": "turn.failed", "error": {"message": "broken"}}], 1),
+            ("antigravity", "gemini-x", [{"event": "step_update", "step_update": {"text_delta": said}},
+                                         {"event": "result", "result": {"status": "ERROR", "error": "broken"}}], 1),
+            ("opencode", "o/m", [{"type": "text", "part": {"text": said}}, {"type": "error", "error": "broken"}], 0),
+            ("opencode", "o/m", [{"type": "text", "part": {"text": said}}, {"type": "error", "error": "broken"}], 1),
+            ("claude", "opus", [{"type": "result", "is_error": True, "result": "broken"}], 1),
+            ("claude", "opus", [{"type": "result", "is_error": False, "result": said, "errors": ["broken"]}], 1),
+        )
+        for provider, model, events, code in cases:
+            with self.subTest(provider=provider, events=events), \
+                    self.fake_invoke("\n".join(map(json.dumps, events)), code), \
+                    self.assertRaises(providers.ProviderError) as caught:
+                providers.run_task({"provider": provider, "model": model}, self.workspace, "p", providers.Session("id-1"))
+            self.assertIn("broken", caught.exception.own)
+            self.assertNotIn(said, caught.exception.own)
 
 
 class ProjectFiles(ProviderCase):

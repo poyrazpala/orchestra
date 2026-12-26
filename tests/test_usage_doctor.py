@@ -199,6 +199,7 @@ class Doctor(HomeCase):
         self.catalog = {"codex": [{"model": "gpt-a", "efforts": ["low", "high"]}], "opencode": [{"model": "o/m", "efforts": []}]}
         self.profiles = {"codex": {"active": True, "roles": {"chief": AGY, "testing": CODEX}},
                          "antigravity": {"active": True, "roles": {"chief": AGY}}}
+        self.spares = {}
         quota = lambda: [{"provider": "x", "name": "haftalık", "left": self.quota, "resets": None}]
         for target in (patch.object(doctor, "PANEL", self.panel),
                        patch.object(doctor, "_executable", side_effect=lambda provider: str(self.official)),
@@ -215,13 +216,13 @@ class Doctor(HomeCase):
         return tests.program(self.home / name, f"import sys\nprint({output!r})\nsys.exit({code})\n")
 
     def assertFound(self, sign, *words, works):
-        text, result = doctor.report(self.profiles)
+        text, result = doctor.report(self.profiles, self.spares)
         lines = [line for line in text.splitlines() if line.startswith(sign) and all(word in line for word in words)]
         self.assertTrue(lines, text)
         self.assertIs(result, works, text)
 
     def test_complete_installation_passes(self):
-        text, works = doctor.report(self.profiles)
+        text, works = doctor.report(self.profiles, self.spares)
         self.assertTrue(works)
         self.assertTrue(text.endswith("\n\nHer şey yolunda"), text)
         self.assertNotIn(doctor.WARNING, text)
@@ -245,9 +246,9 @@ class Doctor(HomeCase):
         log.write_text("Derleniyor\nHata  cargo\n")
         os.utime(log, (time.time() + 5,) * 2)
         self.assertFound(doctor.WARNING, "arka plan", works=True)
-        self.assertNotIn("daha yeni", doctor.report(self.profiles)[0])
+        self.assertNotIn("daha yeni", doctor.report(self.profiles, self.spares)[0])
         os.utime(log, (1, 1))  # A later build has succeeded.
-        self.assertTrue(doctor.report(self.profiles)[0].endswith("Her şey yolunda"))
+        self.assertTrue(doctor.report(self.profiles, self.spares)[0].endswith("Her şey yolunda"))
 
     def test_state_of_the_roles(self):
         self.profiles["codex"]["active"] = False
@@ -264,7 +265,7 @@ class Doctor(HomeCase):
     def test_claude_chat_needs_its_hook_and_skill_only_with_roles(self):
         doctor.claude_hook.is_installed.return_value = False
         self.profiles["claude"] = {"active": False, "roles": {}}
-        self.assertTrue(doctor.report(self.profiles)[0].endswith("Her şey yolunda"))
+        self.assertTrue(doctor.report(self.profiles, self.spares)[0].endswith("Her şey yolunda"))
         self.catalog["claude"] = [{"model": "opus", "efforts": ["high"]}]
         self.profiles["claude"] = {"active": True, "roles": {"chief": {"provider": "claude", "model": "opus", "effort": "high"},
                                                              "testing": {"provider": "claude", "model": "claude-opus-5-5"}}}
@@ -274,7 +275,7 @@ class Doctor(HomeCase):
         link = self.home / ".claude/skills/orchestra"
         link.parent.mkdir(parents=True)
         link.symlink_to(doctor.ROOT / ".agents/skills/orchestra")
-        self.assertTrue(doctor.report(self.profiles)[0].endswith("Her şey yolunda"))
+        self.assertTrue(doctor.report(self.profiles, self.spares)[0].endswith("Her şey yolunda"))
         self.profiles["claude"]["roles"]["testing"]["model"] = "gpt-a"
         self.assertFound(doctor.PROBLEM, "claude testing", "gpt-a", works=False)
 
@@ -292,7 +293,7 @@ class Doctor(HomeCase):
                 raise RuntimeError("opencode komutu bulunamadı.")
             return str(self.official)
         doctor._executable.side_effect = executable
-        self.assertTrue(doctor.report(self.profiles)[1])
+        self.assertTrue(doctor.report(self.profiles, self.spares)[1])
         self.profiles["codex"]["roles"]["execution"] = {"provider": "opencode", "model": "o/m"}
         self.assertFound(doctor.PROBLEM, "opencode", works=False)
 
