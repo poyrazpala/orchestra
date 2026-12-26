@@ -260,9 +260,13 @@ async fn role_selection_persists_effort_until_changed_or_cleared() {
     let E::Providers(draft, role) = press(&mut chat, '2') else {
         panic!("expected role")
     };
-    let models: Vec<CatalogModel> =
-        serde_json::from_str(r#"[{"model":"example","efforts":["medium","high"]}]"#).unwrap();
+    let models: Vec<CatalogModel> = serde_json::from_str(
+        r#"[{"model":"example","efforts":["medium","high"],"name":"Example 5.6"}]"#,
+    )
+    .unwrap();
     chat.handle_orchestra_panel_event(E::Models(draft, role, Provider::Codex, models.into()));
+    let popup = render_bottom_popup(&chat, 100);
+    assert!(popup.contains("Example 5.6"), "{popup}");
     for key in ['1', '3', '9'] {
         let next = press(&mut chat, key);
         chat.handle_orchestra_panel_event(next);

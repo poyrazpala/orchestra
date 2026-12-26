@@ -160,6 +160,9 @@ pub(crate) struct RoleDraft {
 pub(crate) struct CatalogModel {
     model: String,
     efforts: Vec<String>,
+    /// Which version a Claude alias stands for, such as "Opus 5.6".
+    #[serde(default)]
+    name: Option<String>,
 }
 
 // Only the loading popup retains a strong reference. A late result cannot replace a
@@ -510,7 +513,7 @@ impl ChatWidget {
                 } else {
                     E::Efforts(draft.clone(), role, provider, models.clone(), idx)
                 };
-                event_row(&model.model, None, event)
+                event_row(&model.model, model.name.clone(), event)
             })
             .collect();
         picker(
@@ -653,7 +656,11 @@ impl ChatWidget {
                     })
                     .collect();
                 self.bottom_pane.show_selection_view(picker(
-                    format!("{} · {}", role.label(), model.model),
+                    format!(
+                        "{} · {}",
+                        role.label(),
+                        model.name.as_ref().unwrap_or(&model.model)
+                    ),
                     "Efor seç.".into(),
                     items,
                     E::Models(draft, role, provider, models),
