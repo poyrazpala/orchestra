@@ -21,7 +21,7 @@ import time
 
 from core import fallback, live, system, usage
 from core.providers import CATALOG_TIMEOUT, Session, _invoke, cancel, cancelled, run_task
-from hooks.agy_hook import agent_name, chat_folder, chief_rules, roster
+from hooks.agy_hook import agent_name, chat_folder, chief_rules, partners, roster, write_json
 
 
 CHAT_VARIABLES = {"codex": "CODEX_THREAD_ID", "antigravity": "ANTIGRAVITY_ROOT_CONVERSATION_ID",
@@ -29,6 +29,8 @@ CHAT_VARIABLES = {"codex": "CODEX_THREAD_ID", "antigravity": "ANTIGRAVITY_ROOT_C
 CHATS_KEPT = 30 * 24 * 60 * 60
 MAX_ROUNDS = 12
 NAMED_FILES = 30
+MISSED_KEPT = 10
+MISSED_CHARS = 8000  # Windows limits a command line to 32 thousand.
 LARGE_CONTEXT = 100_000  # Tokens that each step of a session reads before the Chief is told.
 CONTEXT_GROWTH = 50_000  # And again only after it has grown by this much.
 PERMISSION = {
@@ -65,7 +67,13 @@ ilgisi olmayan yeni işte new="true" ekle.
 {permission}
 
 """
+MISSED = ("Bu arada yalnız diğer modele giden mesajlar aşağıda. Yanıtlarını görmedin; çalışma dizininin şu anki "
+          "hâline bak.")
 DELEGATE = re.compile(r"^[ \t]*<delegate\b([^>\n]*)>(.*?)</delegate>[ \t]*$", re.M | re.S)
+
+
+class SentBack(RuntimeError):
+    """The Chief is asked to send the message again, so no model has missed it."""
 
 
 def _note(text):
@@ -197,7 +205,7 @@ def _growth(role, saved):
 
 
 def send(chat, role, selection, workspace, message, *, opening=AGENT_OPENING, facts=None, write=False, new=False,
-         session_name=None):
+         session_name=None, missed=None):
     """Give an agent a message in the session that it already has in this chat and return its answer.
 
     The opening goes out with the first message only, a fact in it also when it has changed.
@@ -214,6 +222,7 @@ def send(chat, role, selection, workspace, message, *, opening=AGENT_OPENING, fa
         if new:
             saved, folder = {"agent": agent, "folder": str(workspace), "session": None, "facts": None}, workspace
         session = Session(saved["session"], counted=saved.get("counted"))
+        message, taken = missed.ahead(agent, folder, message) if missed else (message, [])
         if saved["facts"] is None:
             message = opening.format(role=role, needs=ROLE_NEEDS.get(role, ""), rules=chief_rules(), **facts) + message
         else:
@@ -249,6 +258,8 @@ def send(chat, role, selection, workspace, message, *, opening=AGENT_OPENING, fa
             handle.truncate()
             json.dump(saved, handle, ensure_ascii=False)
         _note(f"{role} bitti, {time.monotonic() - started:.0f} sn")
+        if missed:
+            missed.delivered.extend(taken)
         return answer + _changes(before, folder) + warning
 
 
@@ -266,8 +277,123 @@ def _keep(handle, route):
     handle.flush()
 
 
+class Missed:
+    """The messages of a role that a model did not get while another one answered.
+
+    A record names the model that it is for and the directory that it was about. Only the thread that
+    holds the role's lock writes the file. The threads of the models add to `delivered` and `dropped`.
+    """
+
+    def __init__(self, path):
+        self.path = path
+        self.delivered, self.dropped, self.lost = [], [], []
+        try:
+            found = json.loads(path.read_text(encoding="utf-8"))
+            self.records = [record for record in found
+                            if all(isinstance(record[name], str) for name in ("model", "folder", "text"))]
+        except (OSError, ValueError, LookupError, TypeError):
+            self.records = []
+
+    def ahead(self, selection, folder, message):
+        """The message with what this model has missed in front, and the records that this delivers."""
+        model = fallback.model_name(selection)
+        own = [record for record in self.records if record["model"] == model
+               and (Path(record["folder"]).is_relative_to(folder) or folder.is_relative_to(record["folder"]))]
+        texts, room = [], MISSED_CHARS
+        for record in reversed(own):  # The newest ones matter most.
+            text = record["text"]
+            if len(text) > room:
+                if texts:
+                    break
+                cut = " …[kısaltıldı]"
+                text = text[:room - len(cut)] + cut
+            texts.insert(0, text)
+            room -= len(text)
+        if not texts:
+            return message, own
+        listed = [f"{number}. {text}" for number, text in enumerate(texts, start=1)]
+        if older := len(own) - len(texts):
+            listed.insert(0, f"(Daha eski {older} mesaj sığmadı.)")
+        return "\n\n".join([MISSED, *listed, f"Şimdiki mesaj:\n{message}"]), own
+
+    def lose(self, selection, folder, message):
+        self.lost.append({"model": fallback.model_name(selection), "folder": str(folder), "text": message})
+
+    def save(self):
+        """Write what has changed. Returns a line for the answer if that fails, so that the answer stays."""
+        kept = [record for record in self.records
+                if record not in self.delivered and record["model"] not in self.dropped] + self.lost
+        for model in {record["model"] for record in self.lost}:
+            for old in [record for record in kept if record["model"] == model][:-MISSED_KEPT]:
+                kept.remove(old)
+        if kept == self.records:
+            return ""
+        try:
+            if kept:
+                write_json(self.path, kept)
+            else:
+                self.path.unlink(missing_ok=True)
+        except OSError as error:
+            return f"\n\n[orchestra] Uyarı: kaçırılan mesaj kaydı yazılamadı ({error.strerror})."
+        return ""
+
+
+def _partner(chat, role, partner, workspace, message, new, missed):
+    """send() for the partner of a role, which only reads. A spent one is not started."""
+    if entry := fallback.spent(partner):
+        raise RuntimeError(f"{fallback.state(partner, entry)}, model başlatılmadı.")
+    try:
+        answer = send(chat, role, partner, workspace, message, new=new, session_name=f"{role}.partner", missed=missed)
+    except RuntimeError as error:
+        entry = None if cancelled() else fallback.exhausted(partner, error.__cause__)
+        if entry:
+            raise RuntimeError(f"{error} ({fallback.state(partner, entry)})") from error
+        raise
+    return answer, partner
+
+
+def _pair(role, partner, message, first, second, absent):
+    """Ask both models of a role at once. Returns their answers one after the other and who missed out.
+
+    `first` and `second` take the message and return the answer and the model that gave it. `absent`
+    lists the models on the side of the first one that do not get the message if it fails, the one that
+    was tried last at the end.
+    """
+    with ThreadPoolExecutor(2) as pool:
+        try:
+            running = [pool.submit(first, message), pool.submit(second, message)]
+            while wait(running, timeout=0.5).not_done:  # Windows delivers Ctrl-C only between two waits.
+                pass
+        except BaseException:
+            cancel()  # The pool waits for running agents, and they would go on working.
+            raise
+    if cancelled():
+        raise RuntimeError("Çalışma iptal edildi.")
+    answers, failures, lost = [], [], []
+    for number, (future, label) in enumerate(zip(running, ("", "Eş "))):
+        try:
+            answer, chosen = future.result()
+        except (RuntimeError, OSError, ValueError) as error:
+            tried = partner if number else absent[-1]
+            title = "eşi" if number else "asıl modeli" if len(absent) == 1 else "yedeği"
+            failures.append(f"{role} {title} {agent_name(tried)} yanıt vermedi: {' '.join(str(error).split())}")
+            if not isinstance(error, SentBack):
+                lost += [partner] if number else absent
+        else:
+            answers.append(f"[orchestra] {label}{agent_name(chosen)} modelinin yanıtı:\n{answer}")
+    if not answers:
+        raise RuntimeError(f"{role}: iki model de yanıt veremedi.\n" + "\n".join(failures))
+    return "\n\n".join([*answers, *(f"[orchestra] {failure}" for failure in failures)]), lost
+
+
 def assign(chat, role, selection, workspace, message, *, write=False, new=False, arrived=None):
-    """send() for a subagent, whose role may have a fallback model for when the quota is spent.
+    """send() for a subagent, whose role may have a partner and a fallback model.
+
+    A partner gets every message that only reads, at the same time as the model of the role. What a
+    model does not get while the other one answers is kept for its next message.
+
+    The fallback is for when the quota is spent. A partner with the same model already stands in for a
+    message that only reads, so the fallback is then left out of it.
 
     A model that takes over does not know what the other one was told. Once that one has done work in
     this chat, the message is sent back so that the Chief tells the whole task anew. So is every message that
@@ -277,7 +403,11 @@ def assign(chat, role, selection, workspace, message, *, write=False, new=False,
     host = chat.parent.name
     if fallback.drop_same(host, role, selection):
         _note(f"{role} yedeği silindi: artık asıl modelle aynı.")
+    if fallback.drop_same(host, role, selection, fallback.PARTNERS):
+        _note(f"{role} eşi silindi: artık asıl modelle aynı.")
     spare = fallback.load().get(host, {}).get(role)
+    partner = fallback.load(fallback.PARTNERS).get(host, {}).get(role)
+    covered = bool(not write and spare and partner and fallback.model_name(spare) == fallback.model_name(partner))
     names = {"main": role, "spare": f"{role}.fallback"}
     with _turn(chat / f"{role}.route") as handle:
         if cancelled():
@@ -290,8 +420,19 @@ def assign(chat, role, selection, workspace, message, *, write=False, new=False,
         handed = route.get("handed")  # When the Chief was last told of another model, and in which words.
         if handed and arrived < handed[0] and not new:
             raise RuntimeError(handed[1])
-        main_spent = spare and fallback.spent(selection)
-        slot = "spare" if main_spent else "main"
+        if new:  # A fresh start holds for every model of the role.
+            for name in (f"{role}.partner.json", f"{role}.missed"):
+                (chat / name).unlink(missing_ok=True)
+            if partner:
+                for name in names.values():
+                    (chat / f"{name}.json").unlink(missing_ok=True)
+                route["history"] = False
+                _keep(handle, route)
+        missed = Missed(chat / f"{role}.missed")
+        absent = [selection]  # Who on this side does not get the message if it fails.
+        handovers = []
+        main_spent = (spare or partner) and fallback.spent(selection)
+        slot = "spare" if main_spent and spare and not covered else "main"
 
         def both(spare_spent, changes=""):
             return RuntimeError(f"{role}: {fallback.model_name(selection)} ve yedek {agent_name(spare)} kotaları bitti. "
@@ -314,7 +455,10 @@ def assign(chat, role, selection, workspace, message, *, write=False, new=False,
             nonlocal handed
             handed = [time.time(), text]
             keep(to, False)
-            return RuntimeError(text)
+            handovers.append(to)
+            # The Chief tells it all anew.
+            missed.dropped.append(fallback.model_name(selection if to == "main" else spare))
+            return SentBack(text)
 
         def keep(to, history):
             _keep(handle, {"slot": to, "history": history, "handed": handed, "instead_of": fallback.model_name(selection),
@@ -327,8 +471,11 @@ def assign(chat, role, selection, workspace, message, *, write=False, new=False,
             done = quota = False
             if new:  # A fresh start holds for both.
                 (chat / f"{names['spare' if to == 'main' else 'main']}.json").unlink(missing_ok=True)
+            # A fallback with the model of the partner shares its name, and the records are the partner's.
+            shared = to == "spare" and partner and fallback.model_name(spare) == fallback.model_name(partner)
             try:
-                answer = send(chat, role, chosen, workspace, text, write=write, new=new, session_name=names[to])
+                answer = send(chat, role, chosen, workspace, text, write=write, new=new, session_name=names[to],
+                              missed=None if shared else missed)
                 done = True
                 return answer
             except RuntimeError as error:
@@ -338,44 +485,76 @@ def assign(chat, role, selection, workspace, message, *, write=False, new=False,
             finally:
                 keep(to, history or done or not quota and _has_session(chat / f"{names[to]}.json"))
 
-        if main_spent and (spare_spent := fallback.spent(spare)):
-            raise both(spare_spent)
-        changed = route["slot"] != slot or slot == "spare" and route.get("spare") != fallback.model_name(spare)
-        if changed and route["history"] and not new:
-            raise hand_over(slot)
+        def own(message):
+            """Send to the model of the role or its fallback. Returns the answer and the model that gave it."""
+            nonlocal main_spent
+            hint = f"\nYedek model atamak için: orchestra roles set {role} SAĞLAYICI MODEL --fallback --host {host}"
+            if main_spent and partner and (covered or not spare):
+                raise RuntimeError(f"{fallback.state(selection, main_spent)}, model başlatılmadı." + (hint if write else ""))
+            if slot == "spare" and (spare_spent := fallback.spent(spare)):
+                absent.append(spare)
+                raise both(spare_spent)
+            changed = route["slot"] != slot or slot == "spare" and route.get("spare") != fallback.model_name(spare)
+            if changed and route["history"] and not new:
+                raise hand_over(slot)
 
-        partial = ""
-        if slot == "main":
+            partial = ""
+            if slot == "main":
+                try:
+                    return run("main", message), selection
+                except RuntimeError as error:
+                    main_spent = error.quota
+                    if not main_spent or cancelled():
+                        raise
+                    if covered:  # The partner is this fallback and already has the message.
+                        raise RuntimeError(f"{error} ({fallback.state(selection, main_spent)})") from error
+                    if not spare:
+                        renews = f" ({fallback.state(selection, main_spent)})" if partner else ""
+                        raise RuntimeError(f"{error}{renews}{hint}") from error
+                    changes = error.changes if "değişen dosyalar" in error.changes or "HEAD artık" in error.changes else ""
+                    if spare_spent := fallback.spent(spare):
+                        absent.append(spare)
+                        raise both(spare_spent, changes) from error
+                    if route["history"] and route["slot"] == "main" and not new:
+                        raise hand_over("spare", changes) from error
+                    if changes:
+                        partial = (f"\n\n[orchestra] {fallback.model_name(selection)} kotası bitince işi yarıda bıraktı."
+                                   f"{changes.replace(chr(10) * 2 + '[orchestra]', '')}")
+                        message = f"{partial.strip()}\nMevcut değişiklikleri incele ve işi tamamla.\n\n{message}"
+                    _note(f"{role}: {fallback.state(selection, main_spent)}, yedeğe geçiliyor")
+
+            if cancelled():
+                raise RuntimeError(f"Çalışma iptal edildi.{partial}")
+            absent.append(spare)
             try:
-                return run("main", message)
+                answer = run("spare", message)
             except RuntimeError as error:
-                main_spent = error.quota
-                if not main_spent or cancelled():
-                    raise
-                if not spare:
-                    hint = f"orchestra roles set {role} SAĞLAYICI MODEL --fallback --host {host}"
-                    raise RuntimeError(f"{error}\nYedek model atamak için: {hint}") from error
-                changes = error.changes if "değişen dosyalar" in error.changes or "HEAD artık" in error.changes else ""
-                if spare_spent := fallback.spent(spare):
-                    raise both(spare_spent, changes) from error
-                if route["history"] and route["slot"] == "main" and not new:
-                    raise hand_over("spare", changes) from error
-                if changes:
-                    partial = (f"\n\n[orchestra] {fallback.model_name(selection)} kotası bitince işi yarıda bıraktı."
-                               f"{changes.replace(chr(10) * 2 + '[orchestra]', '')}")
-                    message = f"{partial.strip()}\nMevcut değişiklikleri incele ve işi tamamla.\n\n{message}"
-                _note(f"{role}: {fallback.state(selection, main_spent)}, yedeğe geçiliyor")
+                if spare_spent := error.quota:
+                    raise both(spare_spent, partial + error.changes) from error
+                raise RuntimeError(f"{error}{partial}") from error
+            return (f"{answer}{partial}\n\n[orchestra] Bu işi yedek yaptı: {agent_name(spare)}. "
+                    f"{fallback.state(selection, main_spent)}."), spare
 
-        if cancelled():
-            raise RuntimeError(f"Çalışma iptal edildi.{partial}")
         try:
-            answer = run("spare", message)
-        except RuntimeError as error:
-            if spare_spent := error.quota:
-                raise both(spare_spent, partial + error.changes) from error
-            raise RuntimeError(f"{error}{partial}") from error
-        return (f"{answer}{partial}\n\n[orchestra] Bu işi yedek yaptı: {agent_name(spare)}. "
-                f"{fallback.state(selection, main_spent)}.")
+            if partner and not write:
+                second = lambda text: _partner(chat, role, partner, workspace, text, new, missed)
+                try:
+                    answer, lost = _pair(role, partner, message, own, second, absent)
+                finally:
+                    if handovers:  # What was sent while the partner still worked has not seen the answer either.
+                        handed[0] = time.time()
+                        keep(handovers[-1], False)
+                for model in lost:
+                    missed.lose(model, workspace, message)
+            else:
+                answer = own(message)[0]
+                if partner:  # Two models must not change the same files at once.
+                    missed.lose(partner, workspace, message)
+                    answer += (f"\n\n[orchestra] Eş {agent_name(partner)} bu mesajı almadı: "
+                               "--write yalnız asıl modele gider.")
+        finally:
+            warning = missed.save()
+        return answer + warning
 
 
 def _delegate(chat, roles, workspace, orders, write):
@@ -437,7 +616,8 @@ def _undelivered(chat):
 def ask_chief(chat, roles, workspace, note="", *, write=False, new=False):
     """Give the Chief the user's message, run the agents it asks for and return its answer to the user."""
     agents = {role: selection for role, selection in roles.items() if role != "chief"}
-    facts = {"agents": f"Alt ajanların (modellerini kullanıcı seçti):\n{roster(roles)}"}
+    listed = roster(roles, partners(chat.parent.name))
+    facts = {"agents": f"Alt ajanların (modellerini kullanıcı seçti):\n{listed}"}
     with _turn(chat / "chief.turn"):
         messages, sending = _undelivered(chat)
         parts = messages[-1:]

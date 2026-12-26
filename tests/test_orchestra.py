@@ -1094,7 +1094,7 @@ class Resume(LoadedProgram):
         target = self.outside()
 
         def plant():
-            run, = self.folder.glob(".orchestra/runs/*/")
+            run = next(self.folder.glob(".orchestra/runs/*/run.lock")).parent
             for name in ("a.txt", "summary.json"):
                 (run / name).unlink(missing_ok=True)
                 (run / name).symlink_to(target)

@@ -1,4 +1,5 @@
-"""The second model that the user may give a role, for when the quota of the first one is spent.
+"""The second models that the user may give a role: a fallback for when the quota of the first one is
+spent, and a partner that answers beside it. Both kinds are kept the same way.
 
 A tool's error text only raises the question. Whether the quota is really spent is measured, because
 a passing rate limit reads the same. A model found spent is noted, so that no chat tries it in vain.
@@ -7,11 +8,12 @@ from contextlib import suppress
 from datetime import datetime
 import json
 import re
+import threading
 import time
 
 from core import usage
 from core.providers import ProviderError
-from hooks.agy_hook import orchestra_home, write_json
+from hooks.agy_hook import orchestra_home, second_models, write_json
 
 
 RETRY = 30 * 60  # For a spent model that does not say when its quota starts anew.
@@ -24,28 +26,27 @@ SPENT_ERROR = re.compile(r"(usage|session|weekly|monthly|daily|hour|free)[ _-]?l
                          r"|quota[^.\n]{0,40}(exceeded|exhausted|reached)|(exceeded|out of)[^.\n]{0,40}quota", re.I)
 
 
-def path():
-    return orchestra_home() / "fallbacks.json"
+FALLBACKS, PARTNERS = "fallbacks", "partners"
+_WRITING = threading.RLock()  # Models and roles that work at the same time change the same files.
 
 
-def load():
-    """The fallbacks by tool and role. A damaged file is an error, not an empty list."""
+def path(kind=FALLBACKS):
+    return orchestra_home() / f"{kind}.json"
+
+
+def load(kind=FALLBACKS):
+    """The second models by tool and role. A damaged file is an error, not an empty list."""
     try:
-        data = json.loads(path().read_text(encoding="utf-8"))
-        valid = all(role != "chief" and isinstance(selection["provider"], str) and isinstance(selection["model"], str)
-                    for roles in data.values() for role, selection in roles.items())
-    except FileNotFoundError:
-        return {}
-    except (ValueError, LookupError, TypeError, AttributeError):
-        valid = False
-    if not valid:
-        raise ValueError(f"Yedek model kaydı bozuk: {path()}. Dosyayı düzelt veya silip yedekleri yeniden ata.")
-    return data
+        return second_models(kind)
+    except ValueError:
+        name, those = ("Yedek", "yedekleri") if kind == FALLBACKS else ("Eş", "eşleri")
+        raise ValueError(f"{name} model kaydı bozuk: {path(kind)}. Dosyayı düzelt veya silip {those} yeniden ata.") from None
 
 
-def save(host, roles):
-    data = {**load(), host: roles}
-    write_json(path(), {tool: found for tool, found in data.items() if found})
+def save(host, roles, kind=FALLBACKS):
+    with _WRITING:
+        data = {**load(kind), host: roles}
+        write_json(path(kind), {tool: found for tool, found in data.items() if found})
 
 
 def model_name(selection):
@@ -53,13 +54,14 @@ def model_name(selection):
     return f"{selection['provider']} {selection['model']}"
 
 
-def drop_same(host, role, selection):
-    """Remove a fallback that has become the model of the role, and say whether there was one."""
-    spares = load().get(host, {})
-    if role not in spares or model_name(spares[role]) != model_name(selection):
-        return False
-    del spares[role]
-    save(host, spares)
+def drop_same(host, role, selection, kind=FALLBACKS):
+    """Remove a second model that has become the model of the role, and say whether there was one."""
+    with _WRITING:
+        found = load(kind).get(host, {})
+        if role not in found or model_name(found[role]) != model_name(selection):
+            return False
+        del found[role]
+        save(host, found, kind)
     return True
 
 
@@ -105,13 +107,14 @@ def _records():
 
 
 def _note(selection, entry):
-    records = _records()
-    if entry:
-        records[model_name(selection)] = entry
-    else:
-        records.pop(model_name(selection), None)
-    with suppress(OSError):  # The next message then finds it out again.
-        write_json(orchestra_home() / "spent.json", records)
+    with _WRITING:
+        records = _records()
+        if entry:
+            records[model_name(selection)] = entry
+        else:
+            records.pop(model_name(selection), None)
+        with suppress(OSError):  # The next message then finds it out again.
+            write_json(orchestra_home() / "spent.json", records)
 
 
 def spent(selection):

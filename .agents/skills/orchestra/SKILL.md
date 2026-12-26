@@ -38,6 +38,8 @@ After a `--write` message the answer ends with an `[orchestra]` line that names 
 
 A role may have a fallback model that the user has chosen, for when the quota of its own is spent: `orchestra roles set ROLE PROVIDER MODEL --fallback --host TOOL` and `orchestra roles unset ROLE --fallback --host TOOL`, where TOOL may also be `codex`. Never assign one on your own. When a command answers that the other model does not know the earlier messages, send the whole task again with everything that model needs. An answer that ends with `[orchestra] Bu işi yedek yaptı` came from the fallback.
 
+A role may also have a partner model that the user has chosen: `orchestra roles set ROLE PROVIDER MODEL --partner --host TOOL` and `orchestra roles unset ROLE --partner --host TOOL`. Never assign one on your own. A message without `--write` gets both answers, each under an `[orchestra]` line that names its model: combine what they agree on and settle the differences from the evidence. A `--write` message goes to the model of the role only.
+
 When the user asks what the roles have used or how much quota is left, or writes `/orchestra usage`, run `orchestra usage` and show its output. When something in Orchestra does not work, or the user writes `/orchestra doctor`, run `orchestra doctor` first and show what it found. When the user asks what the agents are doing, or writes `/orchestra watch`, run `orchestra watch --once` and show its output. None of these calls a model or changes an assignment.
 
 ## Computer Use

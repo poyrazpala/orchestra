@@ -17,8 +17,8 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))  # Isolated Python looks for modules nowhere else.
 
-from hooks.agy_hook import (QUOTES, WINDOWS, agent_name, chat_folder, chief_rules, orchestra_command, orchestra_home, roster,
-                            write_json)
+from hooks.agy_hook import (QUOTES, WINDOWS, agent_name, chat_folder, chief_rules, orchestra_command, orchestra_home, partners,
+                            roster, write_json)
 
 
 EVENTS = ("SessionStart", "UserPromptSubmit", "PostModelSwitch")
@@ -181,7 +181,7 @@ def lead(roles, event, state, folder, request=None):
     model = chat_model(event, state)
     here = not chief or (chief["provider"] == "claude" and (not model or same_model(chief["model"], model)))
     if here:
-        text = CHIEF.format(agents=roster(roles), rules=chief_rules(), command=command, wait=WAIT, quotes=QUOTES)
+        text = CHIEF.format(agents=roster(roles, partners("claude")), rules=chief_rules(), command=command, wait=WAIT, quotes=QUOTES)
     else:
         text = MESSENGER.format(chief=agent_name(chief), command=command, wait=WAIT)
         if request:

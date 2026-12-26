@@ -58,6 +58,12 @@ OUTSIDE = "Komutu tek başına ve sandbox dışında çalıştır (BypassSandbox
 NEXT_MESSAGE = "Bu mesaj da kaydedildi. Chief'e ilet ve yanıtını olduğu gibi göster: {command} chief --host antigravity"
 
 
+# The roles that cannot have a second model of a kind.
+NO_SECOND_MODEL = {"fallbacks": ("chief",), "partners": ("chief", "computer_use")}
+PARTNER_RULE = ("- Eşi olan rolden iki yanıt gelir: ortak bulguları birleştir, ayrıldıkları yeri kanıta bakarak "
+                "kendin karara bağla.")
+
+
 # PowerShell before version 7.3 loses a " inside a message.
 QUOTES = "Mesajda ' yerine ’" + (' ve " yerine ”' if WINDOWS else "") + " yaz."
 
@@ -105,9 +111,44 @@ def agent_name(selection):
     return f"{selection['provider']} {selection['model']}" + (f", efor {effort}" if effort else "")
 
 
-def roster(roles):
-    """The Chief's agents, one per line."""
-    lines = [f"- {role}: {agent_name(selection)}" for role, selection in roles.items() if role not in ("chief", "chef")]
+def second_models(kind):
+    """What `fallbacks.json` or `partners.json` holds, by tool and role. ValueError if the file is damaged."""
+    try:
+        data = json.loads((orchestra_home() / f"{kind}.json").read_text(encoding="utf-8"))
+        valid = all(role not in NO_SECOND_MODEL[kind] and isinstance(selection["provider"], str)
+                    and isinstance(selection["model"], str)
+                    for roles in data.values() for role, selection in roles.items())
+    except FileNotFoundError:
+        return {}
+    except (ValueError, LookupError, TypeError, AttributeError):
+        valid = False
+    if not valid:
+        raise ValueError(f"{kind}.json bozuk.")
+    return data
+
+
+def partners(host):
+    """The partner models of a tool by role. A hook goes on without them when the file cannot be read."""
+    try:
+        return second_models("partners").get(host, {})
+    except (OSError, ValueError):
+        return {}
+
+
+def roster(roles, partners=None):
+    """The Chief's agents, one per line, and the rule for partners if there is one."""
+    lines, paired = [], False
+    for role, selection in roles.items():
+        if role in ("chief", "chef"):
+            continue
+        line = f"- {role}: {agent_name(selection)}"
+        other = (partners or {}).get(role)
+        if other and (other["provider"], other["model"]) != (selection["provider"], selection["model"]):
+            paired = True
+            line += f" ve eşi {agent_name(other)} (salt okunur mesaja iki yanıt gelir, --write yalnız ilkine gider)"
+        lines.append(line)
+    if paired:
+        lines.append(PARTNER_RULE)
     return "\n".join(lines) or "- (rol atanmadı, işi kendin yap)"
 
 
@@ -183,7 +224,7 @@ def lead(roles, event, transcript, request):
     command = orchestra_command()
     here = not chief or (chief["provider"] == "antigravity" and chat_runs(chief))
     if here:
-        text = CHIEF.format(agents=roster(roles), rules=chief_rules(), command=command, outside=OUTSIDE, quotes=QUOTES)
+        text = CHIEF.format(agents=roster(roles, partners("antigravity")), rules=chief_rules(), command=command, outside=OUTSIDE, quotes=QUOTES)
     else:
         text = MESSENGER.format(chief=agent_name(chief), command=command, outside=OUTSIDE)
         folder = chat_folder("antigravity", event["conversationId"])
@@ -193,7 +234,9 @@ def lead(roles, event, transcript, request):
     # The number changes with the roles, so a chat that knows older ones gets the text again.
     tag = f"{CHIEF_TAG} {hashlib.sha256(text.encode()).hexdigest()[:8]}"
     told = transcript.rfind(tag.encode())
-    if told > max(transcript.rfind(NOTE_TAG.encode()), len(transcript) - MEMORY):
+    # Only the newest text counts: without a partner it can be the same again as one from before.
+    newest = re.findall(re.escape(CHIEF_TAG.encode()) + rb" [0-9a-f]{8}", transcript)[-1:] == [tag.encode()]
+    if newest and told > max(transcript.rfind(NOTE_TAG.encode()), len(transcript) - MEMORY):
         return None if here else f"{CHIEF_TAG} {NEXT_MESSAGE.format(command=command)}"
     return f"{tag} {text}"
 

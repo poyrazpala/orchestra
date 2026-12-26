@@ -81,6 +81,19 @@ Two commands carry the messages. The models run them inside a Codex, Antigravity
 - Each answer of a fallback ends with a line that says so.
 - `--host codex` is allowed here, for the roles that a Codex chat runs with `orchestra agent`. Native Codex subagents and the Chief have no fallback.
 
+**A role can have a partner model** that answers beside it, so that the Chief gets two opinions on the same question and combines them. Two models spend two quotas.
+
+```sh
+./orchestra roles set reasoning antigravity gemini-4-neon-high --partner --host claude
+./orchestra roles unset reasoning --partner --host claude
+```
+
+- A message without `--write` goes to both at the same time. Each has a session of its own, and the answer shows both under a line that names the model. If one fails or its quota is spent, the other answers alone and a line says why.
+- A `--write` message goes to the model of the role only, because two models must not change the same files at once.
+- A model that did not get a message that the other one answered receives it in front of its next one about the same project (the last 10 are kept, up to 8,000 characters). `--new` drops them and both sessions.
+- `chief` and `computer_use` cannot have a partner, and a partner cannot be the model of the role. A fallback that is the same model as the partner is not run a second time for a message without `--write`.
+- `--host codex` is allowed, for roles that a Codex chat runs with `orchestra agent`. Native Codex subagents have no partner, and the panel does not show partners.
+
 A session grows with every message, and each step reads all of it again. Once a step of an agent reads more than 100,000 tokens, Orchestra adds a line to its answer that says so, and again after another 50,000, so that the Chief can start unrelated work with `--new`.
 
 Two safeguards do not depend on what an agent says or remembers:
