@@ -68,6 +68,8 @@ Two commands carry the messages. The models run them inside a Codex, Antigravity
 - If you start one tool from inside a chat of another, both chats are visible to the command. `--host codex`, `--host antigravity`, or `--host claude` names the right one.
 - The sessions are recorded under `~/.orchestra/chats/` and forgotten after 30 days without use.
 
+A session grows with every message, and each step reads all of it again. Once a step of an agent reads more than 100,000 tokens, Orchestra adds a line to its answer that says so, and again after another 50,000, so that the Chief can start unrelated work with `--new`.
+
 Two safeguards do not depend on what an agent says or remembers:
 
 - **Changed files are measured.** After every `--write` message in a Git repository, Orchestra compares the project before and after and adds the changed files to the agent's answer, also when the agent failed halfway. The Chief sees at once when an agent reports an edit that never happened. Ignored files are not checked.
@@ -78,10 +80,12 @@ Two safeguards do not depend on what an agent says or remembers:
 ```sh
 ./orchestra doctor
 ./orchestra usage --days 7
+./orchestra watch
 ```
 
-Neither command calls a model.
+None of these commands calls a model.
 
+- `watch` shows each agent that works on a message: how long it has been at it, its model, and its latest step, such as the file it reads or the command it runs. It also lists the messages that ended in the last hour. It redraws every second until Ctrl-C; `--once`, or output into a pipe, prints it once. After two minutes without news from an agent it says so, but stops nothing.
 - `doctor` checks the CLIs, the patched Codex and its `codex-code-mode-host`, the saved roles and whether their models are still offered, the Antigravity and Claude Code hooks, the skill links, and the remaining quotas. It names a fix for each problem and exits with 1 if Orchestra cannot work.
 - `usage` adds up messages, tokens, and time per role and model, and shows the remaining Codex, Antigravity, and Claude quotas. Add `--json` for the totals alone. It covers the messages sent with `agent` and `chief`. The open chat itself, native Codex subagents, and `orchestra run` are not included.
 - The counts come from `~/.orchestra/usage.jsonl`, which holds no message text. You can delete it at any time. If Codex does not tell its present quota, `usage` shows the one it noted after its last answer on this computer, with the time.

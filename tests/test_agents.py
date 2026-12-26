@@ -163,6 +163,69 @@ class Sessions(ChatCase):
         self.assertLess(other["start"], one["end"])
 
 
+class LargeSessions(ChatCase):
+    """The Chief is told when a session has become expensive to continue."""
+
+    def setUp(self):
+        super().setUp()
+        self.size = 0
+
+    def run_task(self, task, workspace, prompt, session):
+        answer = super().run_task(task, workspace, prompt, session)
+        session.seen({"type": "assistant", "message": {"usage": {"input_tokens": self.size}}})
+        return answer
+
+    def reply(self, size, role="execution", **options):
+        self.size = size
+        return agents.send(self.chat, role, ROLES[role], self.workspace, "Do it", **options)
+
+    def saved(self, role="execution"):
+        return json.loads((self.chat / f"{role}.json").read_text(encoding="utf-8"))
+
+    def test_line_comes_above_the_limit_and_again_only_after_more_growth(self):
+        self.assertEqual(self.reply(100_000), "ok")
+        self.assertEqual(self.reply(138_200), "ok\n\n[orchestra] execution oturumu büyüdü: her adımda yaklaşık 138 bin "
+                         "token okuyor (2 mesaj). Sonraki iş bununla ilgili değilse --new daha ucuz.")
+        self.assertEqual(self.reply(188_199), "ok")
+        self.assertIn("188 bin token okuyor (4 mesaj)", self.reply(188_200))
+        self.assertEqual((self.saved()["context"], self.saved()["messages"]), (188_200, 4))
+
+    def test_new_session_starts_over(self):
+        self.reply(200_000)
+        self.assertEqual(self.reply(10, new=True), "ok")
+        self.assertEqual((self.saved()["context"], self.saved()["messages"]), (10, 1))
+        self.assertIn("(2 mesaj)", self.reply(120_000))
+
+    def test_message_without_a_size_keeps_the_last_one(self):
+        self.reply(90_000)
+        self.reply(0)
+        self.assertEqual((self.saved()["context"], self.saved()["messages"]), (90_000, 2))
+
+    def test_chief_and_a_provider_without_a_session_get_no_line(self):
+        self.assertEqual(self.reply(500_000, role="chief"), "ok")
+        self.named = False
+        self.assertEqual(self.reply(500_000), "ok")
+        self.assertNotIn("messages", self.saved())
+
+    def test_file_from_before_the_counting_still_opens(self):
+        self.reply(10)
+        old = {key: value for key, value in self.saved().items() if key not in ("context", "messages")}
+        (self.chat / "execution.json").write_text(json.dumps(old))
+        self.assertIn("(1 mesaj)", self.reply(120_000))
+        self.assertEqual(self.calls[-1]["resumed"], self.calls[0]["session"])
+
+    def test_codex_tells_the_size_in_its_session_record(self):
+        sessions = self.folder / "codex" / "sessions" / "2026"
+        sessions.mkdir(parents=True)
+        count = lambda info: json.dumps({"type": "event_msg", "payload": {"type": "token_count", "info": info}})
+        (sessions / "rollout-x-testing-1.jsonl").write_text("\n".join([
+            count({"last_token_usage": {"input_tokens": 5}}), count({"last_token_usage": {"input_tokens": 150_000}}),
+            count(None), count({"last_token_usage": None}), "{"]))
+        with patch.dict(os.environ, CODEX_HOME=str(self.folder / "codex")):
+            self.assertIn("150 bin", self.reply(999_000, role="testing"))
+            self.assertIsNone(agents.usage.codex_context("another"))
+
+
 class Evidence(ChatCase):
     """What an agent says about its changes is compared with what git sees."""
 

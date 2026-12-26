@@ -10,7 +10,7 @@ import subprocess
 import sys
 from tempfile import NamedTemporaryFile, mkdtemp
 
-from core import agents, doctor, panel, system, usage
+from core import agents, doctor, live, panel, system, usage
 from core.providers import Session, cancel, claude_names, list_models, model_options, run_task
 from hooks import agy_hook, claude_hook
 
@@ -667,6 +667,8 @@ def main():
     used = commands.add_parser("usage", help="Rollerin token harcamasını ve kalan kotaları göster. Model çağırmaz.")
     used.add_argument("--days", type=int, default=7, metavar="GÜN", help="Kaç günün toplanacağı (varsayılan 7).")
     used.add_argument("--json", action="store_true", help="Yalnız harcamayı JSON olarak göster.")
+    watching = commands.add_parser("watch", help="Çalışan ajanların ne yaptığını canlı göster. Model çağırmaz.")
+    watching.add_argument("--once", action="store_true", help="Bir kez yaz ve çık.")
     commands.add_parser("doctor", help="Kurulumu, rolleri, modelleri ve kotaları denetle. Model çağırmaz.")
     for sub in roles_sub.choices.values():
         sub.add_argument("--host", choices=tuple(HOSTS), default=argparse.SUPPRESS, help=host_help)
@@ -694,6 +696,8 @@ def main():
         require(positive_number(args.days), "Gün sayısı pozitif olmalı.")
         print(json.dumps(usage.summary(args.days), ensure_ascii=False) if args.json else usage.report(args.days))
         return 0
+    if args.command == "watch":
+        return live.watch(args.once)
     if args.command == "doctor":
         return handle_doctor_command()
     if args.command == "hook":

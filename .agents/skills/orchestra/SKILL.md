@@ -36,7 +36,7 @@ Run both commands outside the sandbox, since they need the network and the provi
 
 After a `--write` message the answer ends with an `[orchestra]` line that names the files Git saw changing. It is measured, not written by the agent: when it contradicts the agent's report, trust the line and ask the agent about it.
 
-When the user asks what the roles have used or how much quota is left, or writes `/orchestra usage`, run `orchestra usage` and show its output. When something in Orchestra does not work, or the user writes `/orchestra doctor`, run `orchestra doctor` first and show what it found. Neither calls a model or changes an assignment.
+When the user asks what the roles have used or how much quota is left, or writes `/orchestra usage`, run `orchestra usage` and show its output. When something in Orchestra does not work, or the user writes `/orchestra doctor`, run `orchestra doctor` first and show what it found. When the user asks what the agents are doing, or writes `/orchestra watch`, run `orchestra watch --once` and show its output. None of these calls a model or changes an assignment.
 
 ## Computer Use
 

@@ -43,6 +43,16 @@ def prepare():
         stream.reconfigure(encoding="utf-8")  # Windows would use the code page of the country in a pipe.
 
 
+def enable_ansi():
+    """Let the Windows console follow the codes that clear the screen. Newer terminals do anyway."""
+    if WINDOWS:
+        kernel = ctypes.WinDLL("kernel32")
+        kernel.GetStdHandle.restype = ctypes.c_void_p
+        kernel.SetConsoleMode.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        # Processed output, wrapping and virtual terminal processing.
+        kernel.SetConsoleMode(kernel.GetStdHandle(-11), 7)
+
+
 def lock(file, wait=True):
     """Lock an open file until it is closed. Without `wait` a file in use raises BlockingIOError."""
     number = file if isinstance(file, int) else file.fileno()

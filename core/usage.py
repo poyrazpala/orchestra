@@ -42,6 +42,23 @@ def record(host, role, selection, seconds, tokens, done):
             handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
+def _tail(path):
+    """The JSON lines at the end of a file."""
+    with path.open("rb") as handle:
+        handle.seek(max(0, path.stat().st_size - TAIL))
+        return _json_events(handle.read().decode("utf-8", "replace"))
+
+
+def recent(seconds):
+    """The messages that have ended in the last seconds, oldest first."""
+    try:
+        entries = _tail(ledger())
+    except OSError:
+        return []
+    return [entry for entry in entries
+            if isinstance(entry.get("time"), (int, float)) and entry["time"] >= time.time() - seconds]
+
+
 def summary(days):
     """The messages of the last days added up per role and model, the largest use first."""
     try:
@@ -89,18 +106,38 @@ def _codex_limits():
     raise RuntimeError("codex kota bilgisi vermedi.")
 
 
+def _codex_sessions():
+    return Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex")) / "sessions"
+
+
+def _token_counts(path):
+    """The events near the end of a Codex session record that count tokens, with their contents."""
+    for event in _tail(path):
+        payload = event.get("payload")
+        if isinstance(payload, dict) and payload.get("type") == "token_count":
+            yield event, payload
+
+
+def codex_context(session):
+    """How many tokens the last step of a Codex session has read, or None. Its stream does not tell."""
+    found = None
+    with suppress(OSError):
+        for path in sorted(_codex_sessions().rglob(f"*-{session}.jsonl"), key=lambda path: path.stat().st_mtime)[-1:]:
+            for _, payload in _token_counts(path):
+                with suppress(LookupError, TypeError):
+                    used = payload["info"]["last_token_usage"]["input_tokens"]  # The cached part is in it.
+                    found = used if type(used) is int and used > 0 else found
+    return found
+
+
 def _noted_codex_limits():
     """The limits that Codex wrote down after its last answer on this computer, and when that was."""
-    folder = Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex")) / "sessions"
+    folder = _codex_sessions()
     newest = sorted(folder.rglob("*.jsonl"), key=lambda path: path.stat().st_mtime)[-SESSIONS_READ:]
     found = []
     for path in newest:
-        with path.open("rb") as handle:
-            handle.seek(max(0, path.stat().st_size - TAIL))
-            for event in _json_events(handle.read().decode("utf-8", "replace")):
-                payload = event.get("payload")
-                if isinstance(payload, dict) and payload.get("type") == "token_count" and payload.get("rate_limits"):
-                    found.append((event["timestamp"], payload["rate_limits"]))
+        found += [(event["timestamp"], payload["rate_limits"])
+                  for event, payload in _token_counts(path) if payload.get("rate_limits")]
     if not found:
         return [], None
     when, limits = max(found, key=lambda item: item[0])

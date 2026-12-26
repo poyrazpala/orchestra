@@ -92,6 +92,73 @@ class RunawayTasks(ProviderCase):
             providers._invoke([str(self.folder / "missing")])
 
 
+class WatchedTasks(ProviderCase):
+    """With `seen` the output is read while the tool works, and nothing else is different."""
+
+    def tool(self, body):
+        return [str(tests.program(self.folder / "codex", "import json, os, subprocess, sys, time\n" + body))]
+
+    def invoke(self, body, seen=lambda event: None, **options):
+        return providers._invoke(self.tool(body), session=providers.Session(seen=seen), **{"timeout": 10, **options})
+
+    def test_events_arrive_while_the_tool_is_still_working(self):
+        answer = self.folder / "seen"
+        body = f"""print(json.dumps({{"n": 1}}), flush=True)
+while not os.path.exists({str(answer)!r}):
+    time.sleep(0.05)
+print(json.dumps({{"n": 2}}))
+"""
+        events = []
+        result = self.invoke(body, lambda event: (events.append(event["n"]), answer.touch()))
+        self.assertEqual((result.returncode, events), (0, [1, 2]))
+
+    def test_result_is_the_same_as_without_watching_and_a_failing_watcher_changes_nothing(self):
+        body = """sys.stdout.buffer.write(b'{"a": 1}\\r\\nnoise\\n[1]\\n' + sys.stdin.buffer.read())
+sys.stderr.write('err'); sys.exit(3)
+"""
+        def broken(event):
+            raise ValueError("watcher")
+
+        command = self.tool(body)
+        watched = providers._invoke(command, prompt="şöyle", timeout=10, session=providers.Session(seen=broken))
+        plain = providers._invoke(command, prompt="şöyle", timeout=10)
+        self.assertEqual((watched.returncode, watched.stdout, watched.stderr), (plain.returncode, plain.stdout, plain.stderr))
+        self.assertEqual(watched.stdout, '{"a": 1}\nnoise\n[1]\nşöyle')
+
+    def test_full_pipes_do_not_block_each_other(self):
+        body = """sys.stderr.write("e" * 2_000_000)
+sys.stderr.flush()
+print("o" * 2_000_000, flush=True)
+print(len(sys.stdin.read()))
+"""
+        result = self.invoke(body, prompt="p" * 2_000_000)
+        self.assertEqual((result.stdout.split()[-1], len(result.stderr)), ("2000000", 2_000_000))
+
+    def test_tool_that_does_not_read_its_prompt_is_no_error(self):
+        self.assertEqual(self.invoke("print('done')", prompt="p" * 2_000_000).stdout, "done\n")
+
+    def test_session_is_known_after_a_timeout(self):
+        session = providers.Session(seen=lambda event: None)
+        with self.assertRaisesRegex(RuntimeError, "yanıt vermedi"):
+            providers._invoke(self.tool("""print('{"thread_id": "id-1"}', flush=True)\ntime.sleep(30)"""),
+                              timeout=3, session=session)
+        self.assertEqual(session.id, "id-1")
+
+    def test_cancel_stops_a_watched_tool(self):
+        self.addCleanup(setattr, providers, "_cancelled", False)
+        started = time.monotonic()
+        result = self.invoke("print('{}', flush=True)\ntime.sleep(30)", lambda event: providers.cancel(), timeout=20)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertLess(time.monotonic() - started, 10)
+
+    def test_program_that_keeps_the_pipe_open_does_not_outlast_the_time_limit(self):
+        body = "subprocess.Popen([sys.executable, '-S', '-c', 'import time; time.sleep(8)'])"
+        started = time.monotonic()
+        with self.assertRaisesRegex(RuntimeError, "yanıt vermedi"):
+            self.invoke(body, timeout=1)
+        self.assertLess(time.monotonic() - started, 6)
+
+
 class ReadOnlyTasks(ProviderCase):
     """A task without write permission must not depend on the model's good will."""
 

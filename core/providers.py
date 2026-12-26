@@ -1,5 +1,6 @@
 """Run one task through its explicitly selected provider and model."""
 
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from itertools import islice
@@ -10,6 +11,8 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
+import time
 import uuid
 
 from core import system
@@ -48,6 +51,7 @@ class Session:
     id: str | None = None
     tokens: dict | None = None  # What the last message used: new input, input from the cache, output.
     counted: dict | None = None  # Codex reports the sum of the whole session. This is its last one.
+    seen: Callable[[dict], None] | None = None  # Gets every event while the tool is still working.
 
     def spend(self, **amounts) -> None:
         self.tokens = {name: amount + (self.tokens or {}).get(name, 0) for name, amount in amounts.items()}
@@ -93,6 +97,57 @@ def cancel() -> None:
         process.stop()
 
 
+def _follow(process: system.Program, prompt: str | None, seen: Callable[[dict], None], timeout: float,
+            threads: list[tuple], output: list[str], errors: list[str]) -> None:
+    """Like communicate(), but every event goes to `seen` as soon as the tool has printed it.
+
+    What has arrived stays in `output` and `errors`, also when the wait ends with an exception.
+    """
+    def read(stream, lines, watch):
+        for line in stream:
+            lines.append(line)
+            if watch:
+                with suppress(Exception):  # Watching must never break the work.
+                    for event in _json_events(line):
+                        seen(event)
+
+    def write():
+        with suppress(OSError):  # The tool may end without having read it all.
+            try:
+                process.stdin.write(prompt)
+            finally:
+                process.stdin.close()
+
+    jobs = [("stdout", read, (process.stdout, output, True)), ("stderr", read, (process.stderr, errors, False))]
+    if prompt is not None:
+        jobs.append(("stdin", write, ()))
+    for name, target, args in jobs:
+        threads.append((name, threading.Thread(target=target, args=args, daemon=True)))
+        threads[-1][1].start()
+    deadline = time.monotonic() + timeout
+
+    def left():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(process.args, timeout)
+        return min(0.5, remaining)  # Nothing can interrupt a long wait on Windows.
+
+    for _, thread in threads:
+        while thread.is_alive():
+            thread.join(left())
+    while process.poll() is None:
+        with suppress(subprocess.TimeoutExpired):
+            process.wait(left())
+
+
+def _abandon(process: system.Program, threads: list[tuple]) -> None:
+    """Take what is still in the pipes of a stopped tool."""
+    for name, thread in threads:
+        thread.join(1)
+        if thread.is_alive():  # A program that got away holds the pipe, and closing it would wait for that one.
+            setattr(process, name, None)
+
+
 def _invoke(
     args: list[str],
     *,
@@ -103,7 +158,8 @@ def _invoke(
     session: Session | None = None,
 ) -> subprocess.CompletedProcess[str]:
     command = Path(args[0]).stem  # On Windows the name ends in .exe or .cmd.
-    stdout = ""
+    seen = session and session.seen
+    stdout, threads, output, errors = "", [], [], []
     try:
         with system.Program(
             args,
@@ -120,11 +176,19 @@ def _invoke(
             try:
                 if _cancelled:
                     raise RuntimeError(f"{command} başlatılmadı, çalışma iptal edildi.")
-                stdout, stderr = process.communicate(prompt, timeout=timeout)
+                if seen:
+                    _follow(process, prompt, seen, timeout, threads, output, errors)
+                    stdout, stderr = "".join(output), "".join(errors)
+                else:
+                    stdout, stderr = process.communicate(prompt, timeout=timeout)
             except BaseException:
                 process.stop()
-                with suppress(subprocess.TimeoutExpired):
-                    stdout, _ = process.communicate(timeout=1)
+                if seen:
+                    _abandon(process, threads)
+                    stdout = "".join(output)
+                else:
+                    with suppress(subprocess.TimeoutExpired):
+                        stdout, _ = process.communicate(timeout=1)
                 raise
             finally:
                 _running.discard(process)

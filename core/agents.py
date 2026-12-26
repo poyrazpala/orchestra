@@ -18,7 +18,7 @@ import sys
 import threading
 import time
 
-from core import system, usage
+from core import live, system, usage
 from core.providers import CATALOG_TIMEOUT, Session, _invoke, cancel, cancelled, run_task
 from hooks.agy_hook import agent_name, chat_folder, chief_rules, roster
 
@@ -28,6 +28,8 @@ CHAT_VARIABLES = {"codex": "CODEX_THREAD_ID", "antigravity": "ANTIGRAVITY_ROOT_C
 CHATS_KEPT = 30 * 24 * 60 * 60
 MAX_ROUNDS = 12
 NAMED_FILES = 30
+LARGE_CONTEXT = 100_000  # Tokens that each step of a session reads before the Chief is told.
+CONTEXT_GROWTH = 50_000  # And again only after it has grown by this much.
 PERMISSION = {
     False: "Bu iş salt okunur: hiçbir dosyayı değiştirme.",
     True: "Bu işte istenen kapsamda dosya değiştirebilir ve komut çalıştırabilirsin.",
@@ -182,6 +184,17 @@ def _changes(before, folder):
     return f"\n\n[orchestra] Git'e göre bu sırada değişen dosyalar: {shown}{more}.{commit}"
 
 
+def _growth(role, saved):
+    """One line for the Chief when a session has become expensive to continue."""
+    size = saved.get("context")
+    # The Chief's answer goes to the user as it is.
+    if role == "chief" or not size or size <= LARGE_CONTEXT or size < saved.get("warned", 0) + CONTEXT_GROWTH:
+        return ""
+    saved["warned"] = size
+    return (f"\n\n[orchestra] {role} oturumu büyüdü: her adımda yaklaşık {round(size / 1000)} bin token okuyor "
+            f"({saved['messages']} mesaj). Sonraki iş bununla ilgili değilse --new daha ucuz.")
+
+
 def send(chat, role, selection, workspace, message, *, opening=AGENT_OPENING, facts=None, write=False, new=False):
     """Give an agent a message in the session that it already has in this chat and return its answer.
 
@@ -205,9 +218,11 @@ def send(chat, role, selection, workspace, message, *, opening=AGENT_OPENING, fa
             message = "\n\n".join([*(fact for name, fact in facts.items() if saved["facts"].get(name) != fact), message])
         _note(f"{role} çalışıyor ({agent_name(selection)}, {'aynı oturum' if session.id else 'yeni oturum'})")
         before = _project_state(folder) if write and role != "chief" else None
-        started, answer = time.monotonic(), None
+        started, answer, status, warning = time.monotonic(), None, None, ""
         try:
-            answer = run_task({**selection, "role": role, "write": write}, folder, message, session)
+            with live.status(folder, chat=chat.parent.name, role=role, selection=selection, write=write) as status:
+                session.seen = status.seen
+                answer = run_task({**selection, "role": role, "write": write}, folder, message, session)
             saved["facts"] = facts if session.id else None  # Without an id the next message starts over.
         except RuntimeError as error:
             hint = " Oturum artık açılmıyorsa --new ile yenisini başlat." if saved["session"] else ""
@@ -215,11 +230,21 @@ def send(chat, role, selection, workspace, message, *, opening=AGENT_OPENING, fa
         finally:
             usage.record(chat.parent.name, role, selection, time.monotonic() - started, session.tokens, answer is not None)
             saved.update(session=session.id, counted=session.counted)
+            if session.id:
+                size = status and status.state["context"]
+                if selection["provider"] == "codex":
+                    size = usage.codex_context(session.id)
+                saved.update(messages=saved.get("messages", 0) + 1, context=size or saved.get("context"))
+                if answer is not None:
+                    warning = _growth(role, saved)
+            else:
+                for name in ("messages", "context", "warned"):
+                    saved.pop(name, None)
             handle.seek(0)
             handle.truncate()
             json.dump(saved, handle, ensure_ascii=False)
         _note(f"{role} bitti, {time.monotonic() - started:.0f} sn")
-        return answer + _changes(before, folder)
+        return answer + _changes(before, folder) + warning
 
 
 def _delegate(chat, roles, workspace, orders, write):
