@@ -228,7 +228,9 @@ The Claude aliases stood for Opus 5.6, Sonnet 5.6, and Haiku 5.5. Three finalist
 - **`testing` is the weakest role of GPT.** `gpt-6.3-astra` found every mistake in three of its four answers. The fourth broke the limit of 70 lines and counts as 0%, and so did two answers of `gpt-6.2-sol`.
 - Four answers per row are few. Small differences between two models mean nothing.
 
-The score is 60% correct answers, 20% time, and 20% output tokens. The hard tasks count for 70% of each part and the easy questions of the matrix for 30%, which are 15 per role for a finalist and three for the two added GPT models. Time and tokens are measured against the best model of the same role and provider, so **do not compare scores between the providers**. Two things were not equal between the providers: Codex could run commands in the easy questions, not in the hard tasks, and the calls to Codex and Antigravity also carried the global instructions of the computer they ran on.
+The score is 60% correct answers, 20% time, and 20% output tokens. The hard tasks count for 70% of each part and the easy questions of the matrix for 30%, which are 15 per role for a finalist and three for the two added GPT models. Time and tokens are measured against the best model of the same role and provider, so **do not compare scores between the providers**. The calls to Codex and Antigravity also carried the global instructions of the computer they ran on, those to Claude did not.
+
+Codex had a shell when it answered the easy questions for the first time, unlike the other two. The seven rows of the GPT sheet with answers of more than one step were therefore asked again without tools, and every answer was correct again. The answers came more slowly that time, which cost some of these rows up to three points. In the answers that were looked at, the extra step was no command but a failed attempt to start a subagent. The finalists were chosen from the first answers.
 
 <details>
 <summary>Score sheet of the Claude models</summary>
@@ -281,19 +283,19 @@ The score is 60% correct answers, 20% time, and 20% output tokens. The hard task
 
 | Role | Model | Easy | Hard | Time | Output tokens | Score |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| `chief` | `gpt-6-sol` `low` | 100% | 94% | 14 s | 591 | 94 |
 | `chief` | `gpt-6.1-terra` `low` | 100% | 100% | 17 s | 434 | 93 |
+| `chief` | `gpt-6-sol` `low` | 100% | 94% | 14 s | 591 | 91 |
 | `chief` | `gpt-5.6-luna` `low` | 100% | 72% | 22 s | 1069 | 74 |
 | `reasoning` | `gpt-6-sol` `low` | 100% | 88% | 64 s | 3378 | 74 |
 | `reasoning` | `gpt-5.6-luna` `high` | 93% | 81% | 332 s | 18282 | 62 |
-| `reasoning` | `gpt-6.1-terra` `low` | 100% | 12% | 24 s | 521 | 58 |
-| `execution` | `gpt-6.3-astra` `medium` | 100% | 100% | 33 s | 1258 | 91 |
+| `reasoning` | `gpt-6.1-terra` `low` | 100% | 12% | 24 s | 521 | 56 |
+| `execution` | `gpt-6.3-astra` `medium` | 100% | 100% | 33 s | 1258 | 89 |
 | `execution` | `gpt-6.2-sol` `medium` | 100% | 100% | 40 s | 1550 | 87 |
 | `execution` | `gpt-6-luna` `low` | 60% | 84% | 28 s | 1366 | 85 |
 | `execution` | `gpt-6-luna` `medium` | 60% | 78% | 29 s | 1443 | 81 |
 | `execution` | `gpt-5.6-luna` `max` | 87% | 100% | 298 s | 16406 | 64 |
-| `debugging` | `gpt-6.2-sol` `low` | 100% | 94% | 49 s | 2280 | 93 |
-| `debugging` | `gpt-6-sol` `low` | 100% | 91% | 47 s | 2425 | 92 |
+| `debugging` | `gpt-6.2-sol` `low` | 100% | 94% | 49 s | 2280 | 90 |
+| `debugging` | `gpt-6-sol` `low` | 100% | 91% | 47 s | 2425 | 90 |
 | `debugging` | `gpt-6.3-astra` `medium` | 100% | 97% | 73 s | 3330 | 88 |
 | `debugging` | `gpt-5.6-luna` `low` | 87% | 77% | 47 s | 2455 | 82 |
 | `debugging` | `gpt-6.2-sol` `medium` | 100% | 93% | 78 s | 3621 | 81 |
@@ -305,7 +307,7 @@ The score is 60% correct answers, 20% time, and 20% output tokens. The hard task
 
 </details>
 
-Every Claude and Gemini model also answered the same 30 easy questions, six for each of the five roles. These two tables compare speed and token use: time and output tokens have the same weight, 100 is the best possible value within one table, and a candidate with a wrong or missing answer gets no score. All 53 combinations of GPT model and effort answered their 15 screening questions correctly. Claude Fable is missing because it needed paid usage credits on the plan in use.
+Every Claude and Gemini model also answered the same 30 easy questions, six for each of the five roles. These two tables compare speed and token use: time and output tokens have the same weight, 100 is the best possible value within one table, and a candidate with a wrong or missing answer gets no score. All 53 combinations of GPT model and effort answered their 15 screening questions correctly, with a shell at hand. Claude Fable is missing because it needed paid usage credits on the plan in use.
 
 <details>
 <summary>All Claude results</summary>
