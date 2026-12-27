@@ -256,6 +256,23 @@ class CommandLine(unittest.TestCase):
         self.assertEqual(json.loads(self.run_cli("show", "--json")[1])[0]["score"], 1)
         self.assertEqual(self.run_cli("regrade")[0], 0)
 
+    def test_report_has_one_table_per_role_and_leaves_out_old_texts(self):
+        def answer(text, task, model, score):
+            return {"job": {"task": task, "text": text, "role": "chief", "provider": "claude", "model": model, "effort": "low"},
+                    "grade": {"score": score}, "latency_ms": 3000, "output_tokens": 7}
+
+        self.store.write_text(json.dumps({"records": [
+            answer("old", "plan", "opus", 0), answer("new", "plan", "opus", 0.5), answer("new", "log", "opus", 1),
+            answer("new", "plan", "haiku", 1)]}))
+        self.assertEqual(self.run_cli("report")[1], """### `chief`
+
+| Model | `plan` | `log` | Average | Time | Output tokens | Answers |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `haiku` `low` | 100% | – | 100% | 3 s | 7 | 1 |
+| `opus` `low` | 50% | 100% | 75% | 3 s | 7 | 2 |
+""")
+        self.assertIn("missing.json does not exist", self.run_cli("report", "--results", "missing.json")[2])
+
     def test_call_budget_and_quota(self):
         run = ("run", "--candidate", "chief=claude:opus:low", "--repeats", "2", "--task", "plan", "--max-calls")
         code, _, err, adapter = self.run_cli(*run, "1")

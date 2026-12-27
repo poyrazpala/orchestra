@@ -25,6 +25,7 @@ from ..orchestra_benchmark_cli import BenchmarkCLIError, load_rates_file, snapsh
 from ..orchestra_benchmark_matrix_checkpoint import lock_checkpoint, save_checkpoint
 from ..orchestra_benchmark_providers import ProviderBenchmarkAdapter, validate_candidate_in_catalog
 from . import sandbox
+from .report import tables
 from .sets import create_hard_run, rows_by_role
 from .tasks import TASKS, HardTask, no_answer
 
@@ -59,10 +60,12 @@ def _parser() -> argparse.ArgumentParser:
         "--matrix", action="append", required=True, type=Path, metavar="CHECKPOINT",
         help="Checkpoint of orchestra-matrix with the easy questions of these models. Can be repeated.",
     )
-    publish.add_argument(
-        "--results", action="append", default=[], type=Path, metavar="FILE",
-        help="Results file of the hard tasks (default: the one of --store). Can be repeated.",
-    )
+    report = commands.add_parser("report", help="Print the saved results as Markdown tables for benchmark/results.")
+    for command in (publish, report):
+        command.add_argument(
+            "--results", action="append", default=[], type=Path, metavar="FILE",
+            help="Results file of the hard tasks (default: the one of --store). Can be repeated.",
+        )
     publish.add_argument("--rates", type=Path, help="Prices in USD. The Ekonomik set needs them.")
     return parser
 
@@ -186,15 +189,19 @@ def current(records: list[dict]) -> list[dict]:
     return [record for record in records if texts.get(record["job"]["task"]) == record["job"]["text"]]
 
 
+def read_all(files: list[Path]) -> list[dict]:
+    files = [file.expanduser() for file in files]
+    for file in files:
+        if not file.exists():
+            raise BenchmarkValidationError(f"{file} does not exist.")
+    return [record for file in files for record in load(file)["records"]]
+
+
 def publish(args, path: Path) -> None:
     """Replace the saved sets of the panel. No model is called."""
     store = default_benchmark_store_path()
     old = load_benchmark_run(store).profiles.get("optimized", {}) if store.exists() else {}
-    results, matrix = ([file.expanduser() for file in files] for files in (args.results or [path], args.matrix))
-    for file in (*results, *matrix):
-        if not file.exists():
-            raise BenchmarkValidationError(f"{file} does not exist.")
-    records, easy = ([record for file in files for record in load(file)["records"]] for files in (results, matrix))
+    records, easy = read_all(args.results or [path]), read_all(args.matrix)
     rates = load_rates_file(args.rates) if args.rates else {}
     try:
         rows = rows_by_role(current(records), easy, rates)
@@ -251,6 +258,9 @@ def main(argv=None) -> int:
             return 0
         if args.command == "publish":
             publish(args, path)
+            return 0
+        if args.command == "report":
+            print(tables(read_all(args.results or [path])))
             return 0
         if args.command in ("run", "regrade") and (reason := sandbox.problem()):
             raise BenchmarkValidationError(reason)

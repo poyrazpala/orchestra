@@ -15,7 +15,7 @@ from core import panel
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILLS = sorted((ROOT / ".agents" / "skills").glob("*/SKILL.md"))
-DOCUMENTS = [ROOT / "README.md", ROOT / "AGENTS.md", *SKILLS]
+DOCUMENTS = [ROOT / "README.md", ROOT / "AGENTS.md", *SKILLS, *sorted((ROOT / "benchmark" / "results").glob("*.md"))]
 PROGRAMS = ("orchestra", "benchmark/orchestra-benchmark", "benchmark/orchestra-hard", "benchmark/orchestra-matrix")
 
 
