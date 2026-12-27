@@ -64,7 +64,14 @@ class Case(unittest.TestCase):
         return answer
 
     def give(self, message="Do it", role="reasoning", selection=MAIN, workspace=None, **options):
-        return agents.assign(self.chat, role, selection, workspace or self.workspace, message, **options)
+        workspace = workspace or self.workspace
+        try:
+            return agents.assign(self.chat, role, selection, workspace, message, **options)
+        except agents.SentBack as error:
+            if "bir kez daha gönder" not in str(error):
+                raise
+            # The first message with --new or from another folder only asks whether the open session may end.
+            return agents.assign(self.chat, role, selection, workspace, message, **{**options, "arrived": None})
 
     def records(self):
         path = self.chat / "reasoning.missed"

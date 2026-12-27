@@ -69,6 +69,63 @@ class ChatCase(unittest.TestCase):
         return [call["prompt"] for call in self.calls if call["role"] == role]
 
 
+class KeepingASession(ChatCase):
+    """A message that would end an open session comes back once, so that one work stays in one session."""
+
+    def give(self, message="Do it", workspace=None, selection=CODEX, **options):
+        try:
+            return agents.assign(self.chat, "testing", selection, workspace or self.workspace, message, **options)
+        except agents.SentBack as error:
+            return str(error)
+
+    def test_new_has_to_be_asked_for_twice(self):
+        self.assertEqual(self.give("Listen to\nthe album", new=True), "ok")  # Nothing is open yet.
+        answer = self.give("Round two", new=True)
+        self.assertIn("Son mesajı: “Listen to the album”", answer)
+        self.assertIn("oturum büyümüş olsa bile", answer)
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.give("Round two"), "ok")
+        self.assertEqual(self.calls[-1]["resumed"], "testing-1")
+        # The question does not outlive the next message, and the answer to it opens the session.
+        self.assertIn("“Round two”", self.give("Taxes", new=True))
+        self.assertEqual(self.give("Taxes in full", new=True), "ok")
+        self.assertIsNone(self.calls[-1]["resumed"])
+        self.assertIn("“Taxes in full”", self.give("More", new=True))
+
+    def test_message_that_was_already_on_its_way_is_no_second_request(self):
+        self.give("One")
+        arrived = time.time()
+        time.sleep(0.02)  # A coarse clock must still see the question as later.
+        for _ in range(2):
+            self.assertIn("açık bir oturumu var", self.give("Two", new=True, arrived=arrived))
+        self.assertEqual(len(self.calls), 1)
+
+    def test_another_folder_asks_and_a_folder_inside_does_not(self):
+        self.give("One")
+        self.assertEqual(self.give("Two", workspace=self.workspace / "src"), "ok")
+        self.assertIn(f"oturumu {self.workspace} klasöründe açık, {self.folder} onun dışında", self.give("x", self.folder))
+        # Having asked about the folder is no leave for --new.
+        self.assertIn("açık bir oturumu var", self.give("x", new=True))
+        self.give("x", self.folder)
+        self.assertEqual(self.give("All of it", self.folder), "ok")
+        self.assertEqual((self.calls[-1]["resumed"], self.calls[-1]["folder"]), (None, self.folder))
+
+    def test_failed_session_and_another_model_do_not_ask(self):
+        self.answer = ["ok", RuntimeError("no such session"), "ok", "ok"]
+        self.give("One")
+        with self.assertRaisesRegex(RuntimeError, "--new"):
+            self.give("Two")
+        self.assertEqual(self.give("Two", new=True), "ok")
+        self.assertEqual(self.give("Three", selection=AGY, new=True), "ok")
+
+    def test_chief_in_its_own_session_is_asked_too(self):
+        self.give("One")
+        orders = [("testing", {"new": "true"}, "Two")]
+        for status in ('status="error"', "ok"):
+            self.assertIn(status, agents._delegate(self.chat, {"testing": CODEX}, self.workspace, orders, False))
+            time.sleep(0.02)
+
+
 class Sessions(ChatCase):
     def test_progress_is_written_for_a_person_only(self):
         for person in (True, False):
@@ -192,7 +249,8 @@ class LargeSessions(ChatCase):
     def test_line_comes_above_the_limit_and_again_only_after_more_growth(self):
         self.assertEqual(self.reply(100_000), "ok")
         self.assertEqual(self.reply(138_200), "ok\n\n[orchestra] execution oturumu büyüdü: her adımda yaklaşık 138 bin "
-                         "token okuyor (2 mesaj). Sonraki iş bununla ilgili değilse --new daha ucuz.")
+                         "token okuyor (2 mesaj). Aynı işi yine burada sürdür; --new yalnız bununla hiç ilgisi olmayan "
+                         "iş için.")
         self.assertEqual(self.reply(188_199), "ok")
         self.assertIn("188 bin token okuyor (4 mesaj)", self.reply(188_200))
         self.assertEqual((self.saved()["context"], self.saved()["messages"]), (188_200, 4))
@@ -373,6 +431,7 @@ class ChiefElsewhere(ChatCase):
         for text in ('<delegate role="testing">Run</delegate>', '  <delegate role="testing" write="false">\n\nRun\n</delegate>  ',
                      '```xml\n<delegate new="true" role="testing">\nRun\n</delegate>\n```'):
             with self.subTest(text=text):
+                (self.chat / "testing.json").unlink(missing_ok=True)  # An open session would stop the block with new="true".
                 self.answer = [text, "ok", "Done"]
                 self.assertEqual(self.ask(), "Done")
                 self.assertTrue(self.prompts("testing")[-1].endswith("Run"))

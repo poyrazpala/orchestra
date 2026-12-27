@@ -482,7 +482,7 @@ impl ChatWidget {
              doğrulasın.\n\
              - Diğer rollere, spawn_agent aracın yoksa hepsine, şu komutla iş ver: {} agent ROL \
              'mesaj' --host codex\n  {} Dosya değiştirecek, komut veya test çalıştıracak ya da görsel üretecek \
-             işte --write, rolün önceki işiyle ilgisi olmayan yeni işte --new ekle. Mesajda ' \
+             işte --write, yalnız rolün önceki işiyle hiç ilgisi olmayan işte --new ekle. Mesajda ' \
              yerine ’{QUOTE} yaz. {WAIT} Aynı mesajı ikinci kez gönderme.",
             RULES.trim(),
             quoted(command),

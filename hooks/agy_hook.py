@@ -40,8 +40,8 @@ baştan sona sen yönetirsin. Alt ajanların (modellerini kullanıcı seçti):
 {agents}
 {rules}
 - Bir role iş vermek için şu komutu çalıştır: {command} agent ROL 'mesaj' --host antigravity
-  {outside} Dosya değiştirecek, komut veya test çalıştıracak ya da görsel üretecek işte --write, rolün önceki işiyle \
-ilgisi olmayan yeni işte --new ekle. {quotes} İş dakikalar sürebilir: komut bitene kadar bekle ve aynı \
+  {outside} Dosya değiştirecek, komut veya test çalıştıracak ya da görsel üretecek işte --write, yalnız rolün önceki \
+işiyle hiç ilgisi olmayan işte --new ekle. {quotes} İş dakikalar sürebilir: komut bitene kadar bekle ve aynı \
 mesajı ikinci kez gönderme. Bu roller için invoke_subagent kullanma."""
 MESSENGER = """Orchestra açık ve bu sohbetin Chief'i ayrı bir oturumda çalışıyor: {chief}. Sen yalnızca aracısın. \
 Kullanıcının mesajı iletilmek üzere kaydedildi. Şu komut onu Chief'e iletir ve yanıtını yazar:

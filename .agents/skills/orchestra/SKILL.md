@@ -28,7 +28,7 @@ While Orchestra is active, the terminal tells the chat who its Chief is, which a
 
 Every role keeps one session per chat, so a follow-up costs no new start:
 
-- `orchestra agent ROLE 'message'` opens the role's session with the first message and continues it with every later one. Add `--write` when the work changes files, runs commands or tests, or creates an image, and `--new` only for work unrelated to the agent's earlier work.
+- `orchestra agent ROLE 'message'` opens the role's session with the first message and continues it with every later one. Add `--write` when the work changes files, runs commands or tests, or creates an image, and `--new` only for work that has nothing to do with the agent's earlier work. Every round, correction, and final check of the same work goes to the open session, however large it has grown. A message that would end an open session, with `--new` or from another folder, comes back once with a reminder of what the session is about.
 - In Codex, roles on `codex` are the chat's own subagents: start each one once with `spawn_agent`, using the listed model and effort, then continue it with `followup_task`.
 - `orchestra chief` takes the user's stored messages to the Chief. Add `--write` when the request needs changes or commands, and `--note 'text'` for what the Chief cannot see, such as a picture or earlier work in this chat.
 

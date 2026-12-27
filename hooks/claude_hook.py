@@ -41,8 +41,8 @@ baştan sona sen yönetirsin. Alt ajanların aşağıda. Kullanıcı işin onlar
 {agents}
 {rules}
 - Bir role iş vermek için Bash ile şu komutu çalıştır: {command} agent ROL 'mesaj' --host claude
-  {wait} Dosya değiştirecek, komut veya test çalıştıracak ya da görsel üretecek işte --write, rolün önceki işiyle \
-ilgisi olmayan yeni işte --new ekle. {quotes} Yalnızca okuyan ajanlar aynı anda çalışabilir; --write \
+  {wait} Dosya değiştirecek, komut veya test çalıştıracak ya da görsel üretecek işte --write, yalnız rolün önceki \
+işiyle hiç ilgisi olmayan işte --new ekle. {quotes} Yalnızca okuyan ajanlar aynı anda çalışabilir; --write \
 alan ajan çalışırken başka ajan başlatma ve dosyalara dokunma. Bu roller için Agent aracını kullanma."""
 MESSENGER = """Orchestra açık ve bu sohbetin Chief'i ayrı bir oturumda çalışıyor: {chief}. Sen yalnızca aracısın. \
 Kullanıcının mesajı iletilmek üzere kaydedildi. Şu komut onu Chief'e iletir ve yanıtını yazar:

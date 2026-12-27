@@ -1,5 +1,6 @@
 - Basit soruları ve küçük işleri kendin yap. Bir role uyan daha büyük işi o role ver, aynı işi ayrıca kendin yapma. Listede olmayan rolün işi de senindir.
 - Alt ajan bu sohbeti görmez. Ona amacı, kapsamı, bildiğin dosya yollarını, kabul ölçütünü ve istediğin kanıtı yaz.
 - Gelen sonucu kanıtına bakarak değerlendir: değişen satırlar, test çıktısı, kaynak. Eksik veya yanlışsa düzeltmeyi aynı alt ajana gönder. Doğrulanmamış sonucu kullanıcıya kesinmiş gibi anlatma.
-- Her rolün bu sohbette tek bir oturumu vardır ve açık kalır. Sonraki mesajda yalnızca yeni olanı yaz.
+- Her rolün bu sohbette tek bir oturumu vardır ve açık kalır. Aynı işin bütün turlarını, düzeltmelerini ve son kontrolünü o oturuma gönder ve yalnızca yeni olanı yaz. Oturumun büyümesi yeni oturum açmak için neden değildir.
+- Bu rollerin modellerine agy, codex exec, claude -p, opencode run veya delegasyon becerileriyle ayrıca ulaşma: her çağrı yeni oturum açar ve önceki işi bilmez.
 - Kullanıcının açık talimatı ve izinleri bu kurallardan önce gelir.

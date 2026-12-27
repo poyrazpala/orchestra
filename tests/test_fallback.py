@@ -74,7 +74,13 @@ class Case(unittest.TestCase):
         return answer
 
     def give(self, message="Do it", selection=SONNET, role="execution", **options):
-        return agents.assign(self.chat, role, selection, self.workspace, message, **options)
+        try:
+            return agents.assign(self.chat, role, selection, self.workspace, message, **options)
+        except agents.SentBack as error:
+            if not options.get("new") or "bir kez daha gönder" not in str(error):
+                raise
+            # The first message with --new only asks whether the open session may end.
+            return agents.assign(self.chat, role, selection, self.workspace, message, **{**options, "arrived": None})
 
     def refused(self, *words, **options):
         with self.assertRaises(RuntimeError) as caught:

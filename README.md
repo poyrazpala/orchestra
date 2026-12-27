@@ -63,6 +63,7 @@ Two commands carry the messages. The models run them inside a Codex, Antigravity
 ```
 
 - `agent` gives a role a message. The agent may change files and run commands only with `--write`. `--new` starts a fresh session for unrelated work.
+- An open session is not given up by accident. The first message that would end one, because of `--new` or a folder outside that of the session, comes back without a model call and reminds the Chief what the session was about. If the Chief sends it again, the new session opens.
 - `chief` takes your latest message to a Chief on another tool, runs the agents it asks for, and prints its answer.
 - Codex asks for your approval the first time, because the providers can only be reached from outside its sandbox. You can allow each command permanently in that dialog.
 - Esc stops these commands and every agent they started. Their sessions stay open, so your next message continues the work. Native Codex subagents keep working after Esc, as they do without Orchestra. In Antigravity a command that runs longer than ten seconds becomes a background task, and in Claude Code these commands always run in the background. Stop them there with `/tasks`.
@@ -77,7 +78,7 @@ Two commands carry the messages. The models run them inside a Codex, Antigravity
 ```
 
 - The fallback takes over only when the provider reports a limit and its quota is measured as spent. A passing rate limit and other errors come back as before. OpenCode has no quota to measure, so only a message that says that a limit or quota is used up counts there.
-- The fallback has a session of its own and does not know the earlier messages. If the model that has worked so far did something in this chat, the message comes back and the Chief is asked to tell the whole task anew. The same happens on the way back once the quota is new, and to every message to the role that was already on its way. `--new` skips this.
+- The fallback has a session of its own and does not know the earlier messages. If the model that has worked so far did something in this chat, the message comes back and the Chief is asked to tell the whole task anew. The same happens on the way back once the quota is new, and to every message to the role that was already on its way. `--new` skips this handover.
 - Each answer of a fallback ends with a line that says so.
 - `--host codex` is allowed here, for the roles that a Codex chat runs with `orchestra agent`. Native Codex subagents and the Chief have no fallback.
 
@@ -94,7 +95,7 @@ Two commands carry the messages. The models run them inside a Codex, Antigravity
 - `chief` and `computer_use` cannot have a partner, and a partner cannot be the model of the role. A fallback that is the same model as the partner is not run a second time for a message without `--write`.
 - `--host codex` is allowed, for roles that a Codex chat runs with `orchestra agent`. Native Codex subagents have no partner, and the panel does not show partners.
 
-A session grows with every message, and each step reads all of it again. Once a step of an agent reads more than 100,000 tokens, Orchestra adds a line to its answer that says so, and again after another 50,000, so that the Chief can start unrelated work with `--new`.
+A session grows with every message, and each step reads all of it again. Once a step of an agent reads more than 100,000 tokens, Orchestra adds a line to its answer that says so, and again after another 50,000, so that the Chief starts unrelated work with `--new`. The same work stays in its session.
 
 Two safeguards do not depend on what an agent says or remembers:
 
