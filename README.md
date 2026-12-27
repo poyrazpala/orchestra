@@ -305,7 +305,7 @@ To use `/orchestra` in Antigravity and the delegation skills in both tools, syml
 
 ```sh
 mkdir -p "$HOME/.agents/skills"
-for skill in orchestra antigravity-delegation codex-delegation opencode-delegation; do
+for skill in orchestra antigravity-delegation claude-delegation codex-delegation opencode-delegation; do
   target="$HOME/.agents/skills/$skill"
   if [[ ! -e "$target" && ! -L "$target" ]]; then
     ln -s "$(pwd -P)/.agents/skills/$skill" "$target"
@@ -345,10 +345,11 @@ ln -s "$(pwd -P)/.agents/skills/orchestra" "$HOME/.claude/skills/orchestra"
 
 ## Using Orchestra in Codex
 
-All four bundled skills live under `.agents/skills/`:
+All five bundled skills live under `.agents/skills/`:
 
 - `orchestra` (`.agents/skills/orchestra/SKILL.md`) explains the Chief and its subagents and manages the role assignments.
 - `antigravity-delegation` (`.agents/skills/antigravity-delegation/SKILL.md`) delegates a single scoped Antigravity task through `.agents/skills/antigravity-delegation/scripts/delegate.py`; `--write` enables explicitly authorized workspace edits, while the default remains isolated and read-only.
+- `claude-delegation` (`.agents/skills/claude-delegation/SKILL.md`) delegates a single scoped task to Claude from Codex or Antigravity, and sends follow-ups to the same session.
 - `codex-delegation` (`.agents/skills/codex-delegation/SKILL.md`) delegates a single scoped task to Codex from Antigravity.
 - `opencode-delegation` (`.agents/skills/opencode-delegation/SKILL.md`) delegates a single implementation task to OpenCode.
 
@@ -400,6 +401,7 @@ orchestra hook install --host claude
 orchestra doctor
 ```
 
+- After an update with a new skill, run the lines that link the skills again. For links that are there already they only report that these exist.
 - `orchestra.cmd` in the root folder starts the same program from cmd.exe and from the Codex panel. Put the folder on `PATH` to use it, but send messages through PowerShell: cmd.exe takes a text with quotes, `%`, or line breaks apart.
 - `orchestra build` needs Git, `rustup`, and the *Desktop development with C++* workload of the Visual Studio Build Tools. It also fetches the two official programs of the Codex sandbox for Windows. Keep about 40 GB of disk space free; the build deletes its files at the end. On a GitHub machine it took 85 minutes.
 - What a tool may do depends on its own sandbox. **Codex** has one on Windows and is the first choice for roles that write. The one of **Antigravity** needs a current Windows 11 (24H2 or later); without it Antigravity offers no `auto` mode, which roles that write use. **Claude Code** has none outside WSL2, so its roles can only read there. **OpenCode** has none on any system.

@@ -60,7 +60,7 @@ class PackageLayout(unittest.TestCase):
 
     def test_skills_are_complete(self):
         self.assertEqual([path.parent.name for path in SKILLS],
-                         ["antigravity-delegation", "codex-delegation", "opencode-delegation", "orchestra"])
+                         ["antigravity-delegation", "claude-delegation", "codex-delegation", "opencode-delegation", "orchestra"])
         for path in SKILLS:
             with self.subTest(skill=path.parent.name):
                 header = path.read_text(encoding="utf-8").split("---")[1]
