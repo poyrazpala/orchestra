@@ -16,6 +16,7 @@ from typing import Any
 
 from core import providers
 from benchmark.orchestra_benchmark import (
+    HARD_SUITE_VERSION,
     BenchmarkRun,
     BenchmarkStoreError,
     BenchmarkValidationError,
@@ -481,6 +482,11 @@ def _cost_source(item: CandidateResult) -> str:
     return "mixed"
 
 
+def _eligible(run: BenchmarkRun, item: CandidateResult) -> bool:
+    # `orchestra-hard publish` stores only models that passed its own entry test.
+    return run.suite_version == HARD_SUITE_VERSION or item.eligible
+
+
 def build_show_dto(run: BenchmarkRun) -> dict[str, Any]:
     """Build compact machine-readable DTO preserving v2.0 profiles and omitted_roles."""
     return {
@@ -503,7 +509,7 @@ def build_show_dto(run: BenchmarkRun) -> dict[str, Any]:
                 "candidate": item.candidate.to_assignment(),
                 "pass_count": item.pass_count,
                 "total_cases": len(item.trials),
-                "eligible": item.eligible,
+                "eligible": _eligible(run, item),
                 "total_tokens": item.known_total_tokens,
                 "cost_usd": item.known_cost_usd,
                 "cost_source": _cost_source(item),
@@ -557,7 +563,7 @@ def format_show_text(run: BenchmarkRun) -> str:
         errors = sum(1 for trial in item.trials if trial.error is not None)
         lines.append(
             f"  {item.role} {_fmt_candidate(item.candidate.to_assignment())} "
-            f"pass={item.pass_count}/{len(item.trials)} eligible={str(item.eligible).lower()} "
+            f"pass={item.pass_count}/{len(item.trials)} eligible={str(_eligible(run, item)).lower()} "
             f"tokens={tokens} cost_usd={cost} latency={latency} errors={errors}"
         )
     return "\n".join(lines)

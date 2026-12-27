@@ -6,6 +6,7 @@ from fractions import Fraction
 from itertools import permutations, product
 import io
 import json
+import os
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 import tempfile
@@ -14,7 +15,10 @@ from unittest.mock import patch
 
 from benchmark.hard import cli, puzzles, sandbox
 from benchmark.hard.tasks import FOLDER, TASKS, bugs, damage, grade_program, read_folder, show_files
-from benchmark.orchestra_benchmark import ProviderLimitError, RawTrialResponse
+from benchmark.orchestra_benchmark import (
+    CandidateSpec, ProviderLimitError, RawTrialResponse, load_benchmark_run, refresh_optimized_profile
+)
+from benchmark.orchestra_benchmark_cli import build_show_dto
 
 needs_sandbox = unittest.skipIf(sandbox.problem(), sandbox.problem())
 
@@ -291,6 +295,117 @@ class CommandLine(unittest.TestCase):
         self.store.write_text("[]")
         self.assertEqual(self.run_cli("show")[0], 1)
         self.assertIn("reasoning houses", self.run_cli("list")[1])
+
+
+class Sets(unittest.TestCase):
+    """`publish` builds the four sets of the panel from saved answers."""
+
+    # Every model answers `plan` and `log` twice and alike: score, seconds, output tokens and easy answers out of 15.
+    MODELS = {
+        "claude:right:low": (1, 50, 900, 15),
+        "claude:quick:low": (0.95, 20, 800, 15),
+        "codex:short": (0.94, 60, 100, 14),
+        "codex:cheap": (0.93, 70, 5000, 15),
+        "codex:wrong": (0.92, 1, 1, 15),
+        "codex:guess": (1, 1, 1, 13),
+    }
+    PRICES = {"claude:right": 4, "claude:quick": 4, "codex:short": 9, "codex:cheap": 0.1, "codex:wrong": 0, "codex:guess": 0}
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.addCleanup(patch.stopall)
+        patch.dict(os.environ, {"ORCHESTRA_HOME": str(self.folder)}).start()
+        patch.object(cli, "snapshot_catalogs", side_effect=lambda used: {
+            provider: [{"model": name.split(":")[1], "efforts": ["low"]} for name in self.MODELS if name.startswith(provider)]
+            for provider in used
+        }).start()
+        self.hard, self.easy = [], []
+        for name, (score, seconds, output, right) in self.MODELS.items():
+            candidate = CandidateSpec(*name.split(":"))
+            self.hard += [
+                {"job": cli.job_key(TASKS[task], candidate, repeat), "grade": {"score": score, "passed": score == 1},
+                 "error": None, "latency_ms": seconds * 1000, "input_tokens": 1000, "output_tokens": output}
+                for task in ("plan", "log") for repeat in (1, 2)
+            ]
+            self.easy += [
+                {"job": {"role": "chief", "candidate": candidate.to_assignment(), "round": 0, "case": number},
+                 "trial": {"passed": number < right}}
+                for number in range(15)
+            ]
+
+    def publish(self, *extra):
+        for name, content in {
+            "hard": {"records": self.hard}, "easy": {"records": self.easy},
+            "rates": {"currency": "USD", "models": {
+                name: {"input_usd_per_1m": price, "output_usd_per_1m": price} for name, price in self.PRICES.items()}},
+        }.items():
+            (self.folder / f"{name}.json").write_text(json.dumps(content))
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = cli.main(["publish", "--results", str(self.folder / "hard.json"),
+                             "--matrix", str(self.folder / "easy.json"), *extra])
+        store = self.folder / "benchmark-results.json"
+        return code, out.getvalue() + err.getvalue(), load_benchmark_run(store) if store.exists() else None
+
+    def chief(self, run):
+        return {profile: roles["chief"]["model"] for profile, roles in run.profiles.items() if "chief" in roles}
+
+    def test_each_set_has_its_own_rule(self):
+        code, out, run = self.publish("--rates", str(self.folder / "rates.json"))
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.chief(run), {
+            "quality": "right", "token_savings": "short", "economic": "cheap", "optimized": "quick"})
+        self.assertIn("chief claude right low: 100%, 50 s, 900 output tokens, $0.0076", out)
+        self.assertEqual(run.omitted_roles["quality"], ("reasoning", "execution", "debugging", "testing"))
+        self.assertTrue(all(row["eligible"] for row in build_show_dto(run)["summary"]))
+        with self.assertRaisesRegex(ValueError, "orchestra-hard publish"):
+            refresh_optimized_profile(run)
+
+    def test_unmeasured_values_and_old_answers_do_not_count(self):
+        for record in self.hard:
+            if record["job"]["model"] == "short":
+                record["output_tokens"] = None
+            if record["job"]["model"] == "quick":
+                record["job"]["text"] = "old"
+            if record["job"]["model"] == "right":
+                record["input_tokens"] = None
+        run = self.publish("--rates", str(self.folder / "rates.json"))[2]
+        self.assertEqual(self.chief(run), {
+            "quality": "right", "token_savings": "right", "economic": "cheap", "optimized": "right"})
+        self.assertEqual(self.publish()[2].profiles["economic"], {})
+
+    def test_tool_roles_of_the_old_sets_stay(self):
+        store = self.folder / "benchmark-results.json"
+        self.publish()
+        saved = json.loads(store.read_text())
+        research = {"provider": "codex", "model": "short"}
+        saved["profiles"]["optimized"]["research"] = research
+        store.write_text(json.dumps(saved))
+        run = self.publish()[2]
+        self.assertEqual(run.profiles["optimized"]["research"], research)
+        self.assertEqual(run.omitted_roles["optimized"][-2:], ("image_generation", "computer_use"))
+
+    def test_nothing_is_saved_without_a_complete_model(self):
+        every, easy = self.hard, self.easy
+        for hard in ([r for r in every if r["job"]["task"] == "plan"], [r for r in every if r["job"]["repeat"] == 1],
+                     [r for r in every if (r["job"]["task"], r["job"]["repeat"]) != ("log", 2)]):
+            self.hard = hard
+            code, out, run = self.publish()
+            self.assertEqual((code, run), (1, None))
+            self.assertIn("No model passed", out)
+        # The same two easy answers from two files are still two.
+        self.hard, self.easy = every, [record for record in easy if record["job"]["case"] < 2] * 2
+        self.assertEqual(self.publish()[0], 1)
+
+    def test_a_missing_or_wrong_file_changes_nothing(self):
+        for option, file, message in (("--results", "typo.json", "does not exist"), ("--matrix", "typo.json", "does not exist"),
+                                      ("--matrix", "hard.json", "--matrix those of the matrix")):
+            with self.subTest(option=option, file=file):
+                code, out, run = self.publish(option, str(self.folder / file))
+                self.assertEqual((code, run), (1, None))
+                self.assertIn(message, out)
 
 
 if __name__ == "__main__":

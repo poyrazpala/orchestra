@@ -10,16 +10,22 @@ from statistics import mean, median
 import sys
 
 from ..orchestra_benchmark import (
+    TOOL_ROLES,
+    BenchmarkStoreError,
     BenchmarkValidationError,
     CandidateSpec,
     ProviderLimitError,
     default_benchmark_store_path,
+    load_benchmark_run,
+    save_benchmark_run,
     validate_candidate,
 )
 from ..orchestra_benchmark_cases import BENCHMARK_ROLES, BenchmarkCase
+from ..orchestra_benchmark_cli import BenchmarkCLIError, load_rates_file, snapshot_catalogs
 from ..orchestra_benchmark_matrix_checkpoint import lock_checkpoint, save_checkpoint
-from ..orchestra_benchmark_providers import ProviderBenchmarkAdapter
+from ..orchestra_benchmark_providers import ProviderBenchmarkAdapter, validate_candidate_in_catalog
 from . import sandbox
+from .sets import create_hard_run, rows_by_role
 from .tasks import TASKS, HardTask, no_answer
 
 
@@ -48,6 +54,16 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--repeats", type=int, default=1)
     run.add_argument("--parallel", type=int, default=1, help=f"Calls at the same time, up to {MAX_PARALLEL}.")
     run.add_argument("--timeout-seconds", type=int, default=DEFAULT_TIMEOUT)
+    publish = commands.add_parser("publish", help="Build the model sets of /orchestra from the saved results.")
+    publish.add_argument(
+        "--matrix", action="append", required=True, type=Path, metavar="CHECKPOINT",
+        help="Checkpoint of orchestra-matrix with the easy questions of these models. Can be repeated.",
+    )
+    publish.add_argument(
+        "--results", action="append", default=[], type=Path, metavar="FILE",
+        help="Results file of the hard tasks (default: the one of --store). Can be repeated.",
+    )
+    publish.add_argument("--rates", type=Path, help="Prices in USD. The Ekonomik set needs them.")
     return parser
 
 
@@ -164,14 +180,50 @@ def _line(record: dict) -> str:
     )
 
 
+def current(records: list[dict]) -> list[dict]:
+    """Without the answers to an older text of a task."""
+    texts = {task.task_id: job_key(task, CandidateSpec("claude", "-"), 1)["text"] for task in TASKS.values()}
+    return [record for record in records if texts.get(record["job"]["task"]) == record["job"]["text"]]
+
+
+def publish(args, path: Path) -> None:
+    """Replace the saved sets of the panel. No model is called."""
+    store = default_benchmark_store_path()
+    old = load_benchmark_run(store).profiles.get("optimized", {}) if store.exists() else {}
+    results, matrix = ([file.expanduser() for file in files] for files in (args.results or [path], args.matrix))
+    for file in (*results, *matrix):
+        if not file.exists():
+            raise BenchmarkValidationError(f"{file} does not exist.")
+    records, easy = ([record for file in files for record in load(file)["records"]] for files in (results, matrix))
+    rates = load_rates_file(args.rates) if args.rates else {}
+    try:
+        rows = rows_by_role(current(records), easy, rates)
+    except (KeyError, TypeError) as error:
+        raise BenchmarkValidationError("--results needs answers of the hard tasks, --matrix those of the matrix.") from error
+    used = {row.candidate.provider for group in rows.values() for row in group}
+    catalog = snapshot_catalogs(tuple(used))
+    for group in rows.values():
+        for row in group:
+            validate_candidate_in_catalog(row.candidate, catalog[row.candidate.provider])
+    run, chosen = create_hard_run(rows, catalog, {role: old[role] for role in TOOL_ROLES if role in old})
+    save_benchmark_run(store, run)
+    for profile, picks in chosen.items():
+        print(f"{profile}:" if picks else f"{profile}: nothing measured")
+        for role, row in picks.items():
+            facts = [f"{row.share:.0%}"]
+            facts += [f"{row.seconds:.0f} s"] if row.seconds else []
+            facts += [f"{row.output:.0f} output tokens"] if row.output else []
+            facts += [f"${row.cost:.4f}"] if row.cost is not None else []
+            print(f"  {role} {row.candidate.provider} {_name(row.candidate.to_assignment())}: {', '.join(facts)}")
+    print(f"Saved in {store}", file=sys.stderr)
+
+
 def summary(records: list[dict]) -> list[dict]:
     """One row for each role and model, best score first."""
     groups = defaultdict(list)
-    current = {task.task_id: job_key(task, CandidateSpec("claude", "-"), 1)["text"] for task in TASKS.values()}
-    for record in records:
+    for record in current(records):
         job = record["job"]
-        if current.get(job["task"]) == job["text"]:
-            groups[job["role"], job["provider"], _name(job)].append(record)
+        groups[job["role"], job["provider"], _name(job)].append(record)
     rows = []
     for (role, provider, name), group in groups.items():
         output = [record["output_tokens"] for record in group if record["output_tokens"] is not None]
@@ -196,6 +248,9 @@ def main(argv=None) -> int:
         if args.command == "list":
             for task in TASKS.values():
                 print(f"{task.role} {task.task_id}: {len(task.prompt)} characters")
+            return 0
+        if args.command == "publish":
+            publish(args, path)
             return 0
         if args.command in ("run", "regrade") and (reason := sandbox.problem()):
             raise BenchmarkValidationError(reason)
@@ -225,7 +280,7 @@ def main(argv=None) -> int:
     except ProviderLimitError as error:
         print(f"{error} Finished answers are saved. Run the same command after the limit resets.", file=sys.stderr)
         return 1
-    except (BenchmarkValidationError, OSError) as error:
+    except (BenchmarkCLIError, BenchmarkStoreError, BenchmarkValidationError, OSError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
 

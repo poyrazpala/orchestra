@@ -199,6 +199,7 @@ Use `./benchmark/orchestra-benchmark` (or `python3 -m benchmark`) to compare up 
 
 - `show` reads the saved benchmark record offline; `check-catalog` compares current provider catalogs against the saved fingerprint without invoking models or modifying saved sets.
 - **Optimize** first filters by correctness. It selects each provider's finalist with equal weights for elapsed time and reported tokens. It uses elapsed time to compare finalists from different providers. Run `optimize` to add or refresh this set from the saved benchmark without calling any models.
+- These three questions per role hardly tell good models apart. [Sets from the hard tasks](#sets-from-the-hard-tasks) use a stricter rule.
 - Inside Codex, `/orchestra` → **Kayıtlı model setleri** lets you preview a saved set merged over any unmeasured roles from your manual profile (`$CODEX_HOME/orchestra-role-models.json`). Selecting **Kaydet** writes the active snapshot to `$CODEX_HOME/orchestra-active-set.json` without overwriting the manual profile; choosing **Manuel** and saving removes the active overlay and restores your manual assignments.
 
 ### Full GPT, Gemini and Claude matrix
@@ -243,6 +244,29 @@ The questions of the matrix are short, and good models answer nearly all of them
 
 A model gets the files of a program in its message and returns the finished files. It has no tools and cannot change anything on your computer. The score is the share of the hidden checks that pass. They run the returned code in the macOS sandbox, without network, other programs, your home folder, or writing outside a temporary folder; with another system or a Python older than 3.12 only `list` and `show` work. The results and answers are saved in `~/.orchestra/benchmark-hard.json`, and answers that are there already are not asked again. `--repeats` asks every task several times, and `--parallel` makes up to four calls at the same time. These tasks use far more of your quota than the matrix, so start with one `--task`.
 
+#### Sets from the hard tasks
+
+`publish` builds the four sets of the `/orchestra` panel from the saved answers and calls no model. It replaces the sets in `benchmark-results.json`:
+
+```sh
+./benchmark/orchestra-hard publish --matrix ~/.orchestra/benchmark-matrix-checkpoint.json --rates rates.json
+```
+
+A model takes part in a role when it did both hard tasks at least twice and got at least 14 of 15 easy questions right. A model that only had the three questions of the first round needs all three.
+
+| Set | Choice for each role |
+| --- | --- |
+| **Kalite** | the largest share of passed checks, then the shortest time |
+| **Token** | the fewest output tokens |
+| **Ekonomik** | the lowest estimated API price of input and output |
+| **Optimize** | the best score within each provider (60% correct answers, 20% time, 20% output tokens), then the fastest of these models |
+
+The last three only consider models that are at most 7 points behind the best one, which is about one mistake in four answers. Nothing here measures `research`, `image_generation`, and `computer_use`, so Optimize keeps what it had for them. `--matrix` and `--results` can be repeated when the answers are in several files. Without `--rates`, **Ekonomik** stays empty. The file holds the prices per million tokens in USD:
+
+```json
+{"currency": "USD", "models": {"claude:opus": {"input_usd_per_1m": 4, "output_usd_per_1m": 20}}}
+```
+
 ### Benchmark Results and Suggested Roles
 
 The Claude aliases stood for Opus 5.6, Sonnet 5.6, and Haiku 5.5. Three finalists per role and provider also did the [hard tasks](#hard-tasks) of their role, each task twice. Below every model are its share of passed checks and its average time per hard task:
@@ -254,6 +278,16 @@ The Claude aliases stood for Opus 5.6, Sonnet 5.6, and Haiku 5.5. Three finalist
 | `execution` | `sonnet` `medium`<br>100%, 24 s | – | `gemini-4-carbon-low`<br>100%, 22 s | `gpt-6.3-astra` `medium`<br>100%, 33 s |
 | `debugging` | `opus` `medium`<br>100%, 49 s | `sonnet` `medium`<br>100%, 49 s | `gemini-4-carbon-low`<br>97%, 37 s | `gpt-6.2-sol` `low`<br>94%, 49 s |
 | `testing` | `opus` `medium`<br>96%, 37 s | – | `gemini-helium-low`<br>88%, 20 s | `gpt-6.3-astra` `medium`<br>75%, 34 s |
+
+The same answers give these [sets](#sets-from-the-hard-tasks), with the list prices of the three providers for **Ekonomik**:
+
+| Role | Kalite | Token | Ekonomik | Optimize |
+| --- | --- | --- | --- | --- |
+| `chief` | `opus` `low` | `gpt-6.1-terra` `low` | `haiku` `low` | `opus` `low` |
+| `reasoning` | `opus` `medium` | `opus` `medium` | `sonnet` `low` | `opus` `medium` |
+| `execution` | `gemini-helium-low` | `gpt-6.3-astra` `medium` | `gpt-6.2-sol` `medium` | `gemini-helium-low` |
+| `debugging` | `sonnet` `medium` | `gpt-6.2-sol` `low` | `gpt-6.2-sol` `low` | `gemini-4-carbon-low` |
+| `testing` | `opus` `medium` | `opus` `medium` | `opus` `medium` | `opus` `medium` |
 
 - The benchmark has no tasks for `research`, `image_generation`, and `computer_use`.
 - `opus` `medium` passed every check in reasoning and debugging and was the best in testing. For the `chief`, `opus` `low` was just as correct and a little faster; `xhigh` is the suggestion because the Chief also judges the work of the others, which no task here measures.

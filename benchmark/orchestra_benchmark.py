@@ -25,6 +25,8 @@ from benchmark.orchestra_benchmark_cases import (
 
 
 SCHEMA_VERSION = "2.0"
+# Sets that `orchestra-hard publish` made. They have a rule of their own.
+HARD_SUITE_VERSION = "hard-1"
 DEFAULT_STORE_FILENAME = "benchmark-results.json"
 
 PROVIDERS: tuple[str, ...] = ("codex", "antigravity", "claude", "opencode")
@@ -467,10 +469,6 @@ def _normalize_raw_results(
             f"Duplicate candidate result for {valid.role}: {valid.candidate.candidate_id}.",
         )
         role_seen.add(valid.candidate.candidate_id)
-        _require(
-            len(role_seen) <= MAX_CANDIDATES_PER_ROLE,
-            f"{valid.role} accepts at most {MAX_CANDIDATES_PER_ROLE} candidate results.",
-        )
         grouped[valid.role].append(valid)
         normalized.append(valid)
     return tuple(normalized), grouped
@@ -575,6 +573,10 @@ def refresh_optimized_profile(
     run: BenchmarkRun, *, verified_tool_roles: Mapping[str, Any] | None = None
 ) -> BenchmarkRun:
     """Recalculate Optimize, preserving the run and any separately verified tool roles."""
+    _require(
+        run.suite_version != HARD_SUITE_VERSION,
+        "These sets come from the hard tasks. Run orchestra-hard publish to make them again.",
+    )
     optimized = optimize_profiles(run.results).profiles["optimized"]
     stored_tool_roles = {
         role: item for role, item in run.profiles.get("optimized", {}).items()
