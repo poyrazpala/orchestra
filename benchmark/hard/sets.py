@@ -27,7 +27,7 @@ from .tasks import TASKS
 MIN_EASY_SHARE = 14 / 15
 MIN_EASY_ANSWERS = 3
 MIN_REPEATS = 2
-# One wrong part in the four answers of `reasoning` costs 6 points. A gap of that size says little about a model.
+# With about ten answers per model, a smaller gap says little.
 CLOSE = 0.07
 
 

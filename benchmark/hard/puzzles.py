@@ -1,141 +1,6 @@
 """Problems with one exact answer. The tests work out every answer again from the data below."""
 
-# ---- plan: three agents, ten jobs
-
-JOBS = {  # id: (minutes, kind, needs)
-    "A": (3, "code", ""),
-    "B": (5, "code", ""),
-    "C": (4, "research", ""),
-    "D": (6, "code", "AC"),
-    "E": (2, "test", "A"),
-    "F": (4, "test", "BD"),
-    "G": (3, "research", "C"),
-    "H": (5, "code", "BG"),
-    "I": (3, "test", "H"),
-    "J": (2, "review", "DH"),
-}
-AGENTS = {"Kim": {"code", "review"}, "Lee": {"code", "test"}, "Max": {"research", "test", "review"}}
-PLAN_TEXT = """You lead three agents. An agent works on one job at a time and finishes it without a break. A job can start as soon as all jobs that it needs are finished and an agent who can do its kind is free. Agents may also wait on purpose.
-
-Agents: Kim can do code and review. Lee can do code and test. Max can do research, test and review.
-
-Jobs (minutes, kind, needs):
-A: 3, code, needs nothing
-B: 5, code, needs nothing
-C: 4, research, needs nothing
-D: 6, code, needs A and C
-E: 2, test, needs A
-F: 4, test, needs B and D
-G: 3, research, needs C
-H: 5, code, needs B and G
-I: 3, test, needs H
-J: 2, review, needs D and H. The agent who did D must not do J.
-
-Everything starts at minute 0. Answer these questions, each one on its own, with the smallest possible number of minutes:
-
-- `finish`: when can all ten jobs be finished at the earliest?
-- `finish_late_lee`: the same if Lee can only start to work at minute 6?
-- `finish_same_hands`: the same as the first question, but F and I must be done by the same agent, and that agent must be Max?
-- `finish_redo`: the same as the first question, but B turns out to be useless when it is finished: directly after B, the same agent must do B a second time, another 5 minutes, and only then B counts as finished?
-"""
-
-PLAN_ANSWER = {"finish": 15, "finish_late_lee": 16, "finish_same_hands": 17, "finish_redo": 18}
-
-# ---- log: the state of eight work items
-
-ITEMS = {  # id: (files, needs)
-    "W1": ("auth.py", ""),
-    "W2": ("db.py cache.py", ""),
-    "W3": ("api.py", "W1 W2"),
-    "W4": ("ui.js", "W3"),
-    "W5": ("cache.py", "W2"),
-    "W6": ("docs.md", ""),
-    "W7": ("api.py ui.js", "W3"),
-    "W8": ("jobs.py db.py", "W2"),
-}
-LOG = [
-    ("commit", "c1", "W1", "Ada", "auth.py"),
-    ("commit", "c2", "W2", "Ben", "db.py cache.py"),
-    ("test", "W1", True),
-    ("review", "W1", "Ada", True),
-    ("test", "W2", True),
-    ("review", "W2", "Cem", True),
-    ("commit", "c3", "W3", "Ada", "api.py"),
-    ("review", "W1", "Ben", True),
-    ("test", "W3", False),
-    ("commit", "c4", "W5", "Cem", "cache.py"),
-    ("test", "W5", True),
-    ("commit", "c5", "W3", "Ada", "api.py auth.py"),
-    ("test", "W3", True),
-    ("review", "W3", "Cem", True),
-    ("review", "W5", "Ada", True),
-    ("commit", "c6", "W6", "Ben", "docs.md"),
-    ("test", "W1", True),
-    ("commit", "c7", "W4", "Cem", "ui.js"),
-    ("test", "W4", True),
-    ("review", "W4", "Ben", False),
-    ("test", "W2", True),
-    ("commit", "c8", "W8", "Ben", "jobs.py db.py"),
-    ("test", "W8", True),
-    ("review", "W8", "Ada", True),
-    ("revert", "c4"),
-    ("review", "W6", "Cem", True),
-    ("commit", "c9", "W4", "Ada", "ui.js"),
-    ("review", "W4", "Cem", True),
-    ("test", "W4", True),
-    ("review", "W2", "Ada", True),
-    ("commit", "c10", "W7", "Cem", "api.py ui.js"),
-    ("review", "W1", "Cem", True),
-    ("test", "W7", True),
-    ("revert", "c8"),
-    ("review", "W7", "Ada", True),
-    ("test", "W2", True),
-    ("review", "W3", "Ben", True),
-    ("review", "W6", "Ada", True),
-    ("test", "W8", True),
-]
-LOG_RULES = """You lead a team and judge the state of eight work items from the log below, by these rules only:
-
-1. A commit belongs to one item, has one author, and changes files. A revert undoes one commit: it changes all files of that commit again, and the commit no longer counts as a commit of its item.
-2. An item has work if at least one of its commits counts.
-3. A test or review entry is about the state of the item's own files (see the list of items) at that moment. As soon as a later commit or revert, of any item, changes one of these files, the entry is out of date and does not count any more.
-4. A review by a person who is the author of a counting commit of this item does not count. This is judged at the end of the log, not at the moment of the review.
-5. Of the entries of an item that count, only the last test and the last review matter.
-6. The status of an item is the first of these that fits:
-   - "empty": the item has no work.
-   - "broken": its last counting test failed, or its last counting review was a rejection.
-   - "untested": it has no counting test.
-   - "unreviewed": it has no counting review.
-   - "blocked": an item that it needs, directly or through other items, does not have the status "done" or "blocked".
-   - "done": none of the above.
-"""
-
-
-def log_text():
-    lines = []
-    for n, e in enumerate(LOG, 1):
-        lines.append(
-            f"{n:2}. "
-            + {
-                "commit": lambda: f"commit {e[1]} for {e[2]} by {e[3]}, changes {e[4].replace(' ', ', ')}",
-                "test": lambda: f"test of {e[1]}: {'passed' if e[2] else 'failed'}",
-                "review": lambda: f"review of {e[1]} by {e[2]}: {'approved' if e[3] else 'rejected'}",
-                "revert": lambda: f"revert of {e[1]}",
-            }[e[0]]()
-        )
-    return "\n".join(lines)
-
-
-LOG_ANSWER = {
-    "W1": "done",
-    "W2": "unreviewed",
-    "W3": "untested",
-    "W4": "untested",
-    "W5": "empty",
-    "W6": "untested",
-    "W7": "blocked",
-    "W8": "empty",
-}
+import json
 
 # ---- counting
 
@@ -196,6 +61,157 @@ HOUSES_ANSWER = {
 }
 
 
+# ---- crew: nine jobs, four agents, points and quotas
+
+CREW = {  # id: ({agent: (minutes, points)}, needs)
+    "A": ({"Ben": (3, 5), "Cem": (3, 3), "Dua": (4, 2)}, ""),
+    "B": ({"Ben": (3, 4), "Cem": (3, 3), "Dua": (5, 1)}, "A"),
+    "C": ({"Ada": (2, 7), "Cem": (3, 3)}, ""),
+    "D": ({"Ada": (5, 15), "Cem": (9, 7), "Dua": (11, 3)}, "BC"),
+    "E": ({"Ben": (4, 7), "Cem": (5, 3), "Dua": (6, 2)}, ""),
+    "F": ({"Ada": (6, 19), "Ben": (8, 13), "Cem": (10, 8)}, "E"),
+    "G": ({"Ada": (3, 10), "Cem": (5, 5), "Dua": (6, 3)}, "EF"),
+    "H": ({"Ben": (6, 8), "Cem": (7, 5), "Dua": (9, 2)}, "DE"),
+    "I": ({"Ben": (2, 3), "Cem": (3, 2), "Dua": (5, 1)}, "E"),
+}
+QUOTAS = {"Ada": 21, "Ben": 17, "Cem": 14, "Dua": 7}
+
+
+def options_text(agents) -> str:
+    return ", ".join(f"{agent} {minutes} min / {points} p" for agent, (minutes, points) in agents.items())
+
+
+def crew_text() -> str:
+    jobs = "\n".join(
+        f"{job}: needs {' and '.join(needs) or 'nothing'}. "
+        + options_text(agents)
+        for job, (agents, needs) in CREW.items()
+    )
+    return f"""You lead four agents and give out nine jobs. Every job is done once, by one agent, without a break. An agent works on one job at a time. The list shows who can do a job, how many minutes the agent takes for it, and how many points it costs.
+
+{jobs}
+
+Rules:
+
+- Quotas: {', '.join(f'{agent} can spend at most {points} points' for agent, points in QUOTAS.items())} in total.
+- A job can start when all jobs that it needs are finished. If a needed job was done by another agent, there is a handover: the job can start 1 minute after that needed job is finished at the earliest. An agent can do other work during a handover.
+- G and I must be done by two different agents.
+- Agents may wait on purpose. Everything starts at minute 0.
+
+Answer these questions, each one on its own:
+
+- `fewest_points`: the smallest number of points for all nine jobs, however long it takes?
+- `earliest`: the earliest minute at which all nine jobs can be finished?
+- `earliest_45`: the same if all jobs together may cost at most 45 points?
+- `points_by_26`: the smallest number of points if all jobs must be finished by minute 26?
+- `earliest_without_ben`: the earliest minute at which all nine jobs can be finished if Ben is not there?
+"""
+
+
+CREW_ANSWER = {"fewest_points": 34, "earliest": 22, "earliest_45": 25, "points_by_26": 42, "earliest_without_ben": 34}
+
+# ---- replan: the same rules in the middle of the work
+
+NOW = 12
+REPLAN = {  # id: ({agent: (minutes, points)}, needs)
+    "C": ({"Ada": (3, 6), "Eda": (2, 4)}, "AB"),
+    "D": ({"Ada": (3, 10), "Cem": (4, 4), "Eda": (4, 7)}, "B"),
+    "E": ({"Ada": (3, 9), "Cem": (4, 4)}, "B"),
+    "F": ({"Ada": (5, 16), "Cem": (8, 6), "Eda": (6, 12)}, "A"),
+    "G": ({"Ada": (1, 6), "Dua": (5, 2), "Eda": (3, 4)}, "BF"),
+    "H": ({"Cem": (10, 8), "Dua": (14, 4), "Eda": (7, 14)}, "FG"),
+    "K": ({"Ada": (4, 13), "Cem": (7, 5), "Dua": (8, 3)}, "GH"),
+    "L": ({"Ada": (3, 9), "Cem": (5, 4)}, "H"),
+    "M": ({"Dua": (7, 2), "Eda": (4, 6)}, "F"),
+    "N": ({"Ada": (5, 14), "Cem": (6, 5), "Eda": (5, 10)}, "GH"),
+}
+OVER = {"A": ("Ada", 9), "B": ("Cem", 9)}  # id: (agent, end)
+RUNNING = {"C": ("Ada", 14), "D": ("Cem", 15)}
+LEFT = {'Ada': 21, 'Cem': 15, 'Dua': 7, 'Eda': 18}
+
+
+def replan_text() -> str:
+    jobs = "\n".join(
+        f"{job}: needs {' and '.join(needs)}. {options_text(agents)}" for job, (agents, needs) in REPLAN.items()
+    )
+    return f"""You lead a team of agents. It is minute {NOW}. Ben has just spent the quota and is gone, so you have to plan the rest of the work again with Ada, Cem, Dua and Eda.
+
+Finished: A by Ada at minute 9, B by Cem at minute 9.
+Running since minute 11: C by Ada, finished at minute 14; D by Cem, finished at minute 15. Their points are paid already.
+Open: E, F, G, H, K, L, M and N. Nothing of them is done.
+
+The list shows for every job what it needs, who can do it, how many minutes the agent takes for it, and how many points it costs.
+
+{jobs}
+
+Rules:
+
+- An open job is done once, by one agent, without a break. An agent works on one job at a time.
+- A job can start when all jobs that it needs are finished, but not before minute {NOW}. If a needed job was done by another agent, there is a handover: the job can start 1 minute after that needed job is finished at the earliest. An agent can do other work during a handover.
+- Points that are left: {', '.join(f'{agent} {points}' for agent, points in LEFT.items())}. No agent can spend more than that.
+- Agents may wait on purpose.
+
+Answer these questions, each one on its own. Points are always the points for everything that is started from now on.
+
+- `earliest`: the earliest minute at which all jobs can be finished?
+- `fewest_points`: the smallest number of points for the rest of the work, however long it takes?
+- `earliest_45`: the earliest minute at which all jobs can be finished with at most 45 points?
+- `points_by_44`: the smallest number of points if all jobs must be finished by minute 44?
+- `earliest_eda_late`: the earliest minute at which all jobs can be finished if Eda can only start to work at minute 18?
+- `earliest_stop`: the earliest minute at which all jobs can be finished if you may also stop D now? Then Cem is free at once, the points for D are lost, and D is an open job that somebody has to do from the beginning and pay again.
+"""
+
+
+REPLAN_ANSWER = {
+    "earliest": 41, "fewest_points": 41, "earliest_45": 46, "points_by_44": 47, "earliest_eda_late": 42, "earliest_stop": 40
+}
+
+# ---- chances
+
+CHANCES_TEXT = """Answer five separate questions. Every answer is exact. Give fractions reduced and as text, such as "7/3".
+
+- `stones`: Two players take turns to take 1 to 5 stones from a pile, but never the same number that the other player took in the move directly before. The first move of the game is free. A player who has no allowed move loses. For how many of the pile sizes 1 to 60 does the player who moves first lose if both play perfectly?
+- `rising`: A fair die is rolled until the last three rolls are strictly increasing, such as 2, 3, 6. What is the expected number of rolls?
+- `race`: A fair coin is tossed until the last four tosses are HHTH, THTH or TTHH. What is the probability that the game ends with THTH?
+- `words`: How many words of 12 letters have exactly four A, four B and four C, no two equal letters next to each other, and nowhere the three letters ABC directly behind each other?
+- `paths`: A path goes from (0, 0) to (7, 7) in 14 steps. Each step adds 1 to x or adds 1 to y. How many paths never have x and y differ by more than 2 and never take three equal steps in a row?
+"""
+CHANCES_ANSWER = {"stones": 9, "rising": "46656/3781", "race": "31/96", "words": 314, "paths": 478}
+
+# ---- network
+
+PLACES = "ABCDEFGHIJKLM"
+ROADS = [  # two places, minutes, lorries per hour
+    ("A", "B", 17, 2), ("A", "C", 12, 2), ("A", "E", 18, 8), ("B", "C", 12, 4), ("B", "E", 8, 3),
+    ("B", "F", 4, 7), ("C", "D", 4, 5), ("C", "F", 5, 6), ("C", "G", 6, 7), ("D", "E", 15, 2),
+    ("D", "G", 19, 5), ("D", "H", 15, 6), ("E", "F", 7, 2), ("E", "I", 17, 7), ("F", "I", 7, 4),
+    ("F", "J", 9, 5), ("G", "I", 16, 5), ("G", "K", 19, 2), ("H", "I", 3, 7), ("H", "K", 15, 3),
+    ("H", "L", 17, 3), ("I", "J", 16, 2), ("I", "L", 12, 7), ("J", "K", 14, 3), ("J", "M", 18, 3),
+    ("K", "M", 10, 5), ("L", "M", 6, 3),
+]
+NETWORK_ANSWER = {
+    "direct": 42, "free_road": 26, "centre": 24, "two_centres": 15, "lorries": 11, "two_closed": 50, "round_trip": 127
+}
+
+
+def network_text() -> str:
+    roads = "\n".join(f"{a}-{b}: {minutes} minutes, {lorries} lorries" for a, b, minutes, lorries in ROADS)
+    return f"""The {len(PLACES)} places {PLACES[0]} to {PLACES[-1]} are connected by {len(ROADS)} roads. Every road can be used in both directions. The list gives the minutes that a drive on the road takes, and how many lorries it can carry per hour, both directions together.
+
+{roads}
+
+Answer these questions, each one on its own:
+
+- `direct`: the minutes of the fastest way from A to {PLACES[-1]}?
+- `free_road`: the same if one road of your choice may be driven once in 0 minutes?
+- `centre`: a depot is built in one of the places, so that the fastest way from the depot to the place that is farthest from it takes as few minutes as possible. How many minutes are that?
+- `two_centres`: the same with two depots, where every place is served from the depot that is faster for it?
+- `lorries`: the largest number of lorries per hour that can go from A to {PLACES[-1]}, spread over any number of ways?
+- `two_closed`: somebody closes two roads, chosen so that the fastest way from A to {PLACES[-1]} that is left takes as long as possible, but {PLACES[-1]} can still be reached. How many minutes does it take then?
+- `round_trip`: the minutes of the fastest trip that starts in A, visits all other places and ends in A? Places and roads may be used more than once.
+"""
+
+
 def houses_text() -> str:
     clues = "\n".join(f"{number}. {clue[0]}" for number, clue in enumerate(CLUES, 1))
     return f"""Five houses stand in a row, numbered 1 to 5 from left to right. In each house lives one person with one pet and one drink. All of them are different.
@@ -209,25 +225,18 @@ Exactly one of these {len(CLUES)} statements is false, all others are true:
 Find the number of the false statement and who lives where. There is exactly one solution. Give people, pets and drinks as lists in the order of the houses 1 to 5."""
 
 
-def items_text() -> str:
-    rows = []
-    for item, (files, needs) in ITEMS.items():
-        rows.append(f"{item}: files {files.replace(' ', ', ')}; needs {needs.replace(' ', ' and ') or 'nothing'}")
-    return "\n".join(rows)
-
-
 # id -> text, form of the answer, right answer
 PUZZLES = {
-    "plan": (PLAN_TEXT, '{"finish": 0, "finish_late_lee": 0, "finish_same_hands": 0, "finish_redo": 0}', PLAN_ANSWER),
-    "log": (
-        f"{LOG_RULES}\nItems:\n{items_text()}\n\nLog:\n{log_text()}",
-        '{"W1": "status", "W2": "status", "W3": "status", "W4": "status", "W5": "status", "W6": "status", "W7": "status", "W8": "status"}',
-        LOG_ANSWER,
-    ),
     "counting": (COUNT_TEXT, '{"orders": 0, "grids": 0, "numbers": 0, "draws": "0/1"}', COUNT_ANSWER),
     "houses": (
         houses_text(),
         '{"false_statement": 0, "people": ["", "", "", "", ""], "pets": ["", "", "", "", ""], "drinks": ["", "", "", "", ""]}',
         HOUSES_ANSWER,
     ),
+    "crew": (crew_text(), json.dumps(dict.fromkeys(CREW_ANSWER, 0)), CREW_ANSWER),
+    "replan": (replan_text(), json.dumps(dict.fromkeys(REPLAN_ANSWER, 0)), REPLAN_ANSWER),
+    "chances": (
+        CHANCES_TEXT, '{"stones": 0, "rising": "0/1", "race": "0/1", "words": 0, "paths": 0}', CHANCES_ANSWER
+    ),
+    "network": (network_text(), json.dumps(dict.fromkeys(NETWORK_ANSWER, 0)), NETWORK_ANSWER),
 }

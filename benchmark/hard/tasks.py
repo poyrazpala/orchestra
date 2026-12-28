@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 from typing import Callable
 
-from . import puzzles, sandbox
+from . import puzzles, sandbox, submissions
 
 
 FOLDER = Path(__file__).resolve().parent / "tasks"
@@ -142,12 +142,13 @@ report({"wrong": [name for name in right if name not in good], "good": len(good)
 
 
 def grade_tests(name: str, text: str, width: int = MAX_WIDTH, lines: int = MAX_LINES) -> dict:
+    """Lines over the limit cost points in proportion: a file of twice the length keeps half of its score."""
     files = answer_files(text, ("tests.py",))
     if not files:
         return no_answer("no file tests.py in the answer")
     written = [line for line in files["tests.py"].splitlines() if line.strip()]
-    if len(written) > lines or any(len(line) > width for line in written):
-        return no_answer(f"too long: {len(written)} lines, the longest has {max(map(len, written))} characters")
+    if any(len(line) > width for line in written):
+        return no_answer(f"a line is too long: {max(map(len, written))} characters")
     right = read_folder(FOLDER / name / "right")
     (program,) = right
     wrong = {f"mistake_{n:02}.py": damage(right, [bug])[program] for n, bug in enumerate(bugs(name), 1)}
@@ -155,7 +156,11 @@ def grade_tests(name: str, text: str, width: int = MAX_WIDTH, lines: int = MAX_L
     out = sandbox.run({**files, "right.py": right[program], **wrong}, main)
     if out is None:
         return no_answer("the tests did not run")
-    return result({"no_wrong_test": not out["wrong"], **out["found"]}, f"{out['good']} good tests, wrong: {out['wrong']}")
+    grade = result({"no_wrong_test": not out["wrong"], **out["found"]}, f"{out['good']} good tests, wrong: {out['wrong']}")
+    if len(written) > lines:
+        grade = {**grade, "score": grade["score"] * lines / len(written), "passed": False,
+                 "failed": [*grade["failed"], f"length ({len(written)} lines)"]}
+    return grade
 
 
 def grade_fields(expected: dict, text: str) -> dict:
@@ -166,15 +171,31 @@ def grade_fields(expected: dict, text: str) -> dict:
     return result(checks, json.dumps(given)[:600])
 
 
-def _task(name: str, role: str) -> HardTask:
+def grade_judge(text: str) -> dict:
+    """A verdict is right if it is null for a right submission, or one of the smallest inputs that show the mistake."""
+    given = answer_json(text)
+    if not isinstance(given, dict):
+        return no_answer("no JSON object in the answer")
+
+    def fits(name):
+        case = given.get(name, "missing")
+        if name not in submissions.WRONG:
+            return case is None
+        small = submissions.readable(case) and submissions.largest(case) <= submissions.WRONG[name]
+        return small and submissions.breaks(name, case)
+
+    return result({name: fits(name) for name in submissions.SUBMISSIONS}, json.dumps(given)[:900])
+
+
+def _task(name: str, role: str, program: str = "") -> HardTask:
+    """`program` is the folder with the right program and its checks if it is not that of the task."""
+    program = program or name
     text = (FOLDER / name / "task.md").read_text(encoding="utf-8").rstrip()
     if role == "testing":
         return HardTask(name, role, f"{text}\n\n{TEST_FORM}\n", partial(grade_tests, name))
-    given = read_folder(FOLDER / name / "given")
-    if role == "debugging":
-        given = damage(read_folder(FOLDER / name / "right"), bugs(name))
+    given = damage(read_folder(FOLDER / program / "right"), bugs(name)) if role == "debugging" else {}
     project = f"\n\nThe project:\n\n{show_files(given)}" if given else ""
-    return HardTask(name, role, f"{text}\n\n{CODE_FORM}{project}\n", partial(grade_program, name, given))
+    return HardTask(name, role, f"{text}\n\n{CODE_FORM}{project}\n", partial(grade_program, program, given))
 
 
 def _puzzle(name: str, role: str) -> HardTask:
@@ -185,15 +206,20 @@ def _puzzle(name: str, role: str) -> HardTask:
 TASKS = {
     task.task_id: task
     for task in (
-        _puzzle("plan", "chief"),
-        _puzzle("log", "chief"),
+        HardTask("judge", "chief", f"{submissions.judge_text()}\n\n{PUZZLE_FORM}\n\n{submissions.JUDGE_FORM}\n", grade_judge),
+        _puzzle("crew", "chief"),
+        _puzzle("replan", "chief"),
         _puzzle("counting", "reasoning"),
         _puzzle("houses", "reasoning"),
-        _task("stock", "execution"),
-        _task("merge", "execution"),
+        _puzzle("chances", "reasoning"),
+        _puzzle("network", "reasoning"),
+        _task("buffer", "execution"),
+        _task("shop", "execution"),
         _task("queue", "debugging"),
         _task("calc", "debugging"),
+        _task("rope", "debugging", "buffer"),
         _task("limiter", "testing"),
         _task("share", "testing"),
+        _task("rangemap", "testing"),
     )
 }

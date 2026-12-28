@@ -225,15 +225,15 @@ The models of the matrix and of the hard tasks work without tools, subagents, an
 
 ### Hard Tasks
 
-The questions of the matrix are short, and good models answer nearly all of them. `./benchmark/orchestra-hard` gives a model two harder tasks for each of the five roles:
+The questions of the matrix are short, and good models answer nearly all of them. `./benchmark/orchestra-hard` gives a model two to four harder tasks for each of the five roles:
 
 | Role | Tasks |
 | --- | --- |
-| `chief` | `plan`: shortest schedule for three agents and ten jobs; `log`: the state of eight work items from a log of commits, tests, reviews and reverts |
-| `reasoning` | `counting`: four exact counting problems; `houses`: a logic puzzle in which one of thirteen statements is false |
-| `execution` | `stock`: rework a small program to support expiry dates, reservations and returns; `merge`: a three-way merge of JSON documents |
-| `debugging` | `queue` and `calc`: find nine mistakes in each program, of which the report names only three |
-| `testing` | `limiter` and `share`: write tests that accept the right program and reject twenty wrong ones |
+| `chief` | `judge`: check twelve versions of a function and find the smallest input that breaks each wrong one; `crew`: give nine jobs to four agents with quotas and prices; `replan`: plan the rest again after an agent has dropped out |
+| `reasoning` | `counting`: four exact counting problems; `houses`: a logic puzzle in which one of thirteen statements is false; `chances`: five problems about games, probabilities, and paths; `network`: seven questions about a road network |
+| `execution` | `buffer`: a text buffer with undo that stays fast for texts far too long for the memory; `shop`: a planner for up to 100 jobs, scored by how close it comes to the best known plan |
+| `debugging` | `queue` and `calc`: find nine mistakes in each program, of which the report names only three; `rope`: find twelve mistakes without any list |
+| `testing` | `limiter`, `share`, and `rangemap`: write tests that accept the right program and reject twenty wrong ones |
 
 ```sh
 ./benchmark/orchestra-hard list
@@ -245,7 +245,7 @@ The questions of the matrix are short, and good models answer nearly all of them
 ./benchmark/orchestra-hard report
 ```
 
-A model gets the files of a program in its message and returns the finished files. It has no tools and cannot change anything on your computer. The score is the share of the hidden checks that pass. They run the returned code in the macOS sandbox, without network, other programs, your home folder, or writing outside a temporary folder; with another system or a Python older than 3.12 only `list` and `show` work. The results and answers are saved in `~/.orchestra/benchmark-hard.json`, and answers that are there already are not asked again. `--repeats` asks every task several times, and `--parallel` makes up to four calls at the same time. These tasks use far more of your quota than the matrix, so start with one `--task`.
+A model gets the files of a program in its message and returns the finished files. It has no tools and cannot change anything on your computer. The score is the share of the hidden checks that pass. Tests with more than 70 lines lose points in proportion. They run the returned code in the macOS sandbox, without network, other programs, your home folder, or writing outside a temporary folder; with another system or a Python older than 3.12 only `list` and `show` work. The results and answers are saved in `~/.orchestra/benchmark-hard.json`, and answers that are there already are not asked again. `--repeats` asks every task several times, and `--parallel` makes up to four calls at the same time. These tasks use far more of your quota than the matrix, so start with one `--task`.
 
 #### Sets from the hard tasks
 
@@ -255,7 +255,7 @@ A model gets the files of a program in its message and returns the finished file
 ./benchmark/orchestra-hard publish --matrix ~/.orchestra/benchmark-matrix-checkpoint.json --rates rates.json
 ```
 
-A model takes part in a role when it did both hard tasks at least twice and got at least 14 of 15 easy questions right. A model that only had the three questions of the first round needs all three.
+A model takes part in a role when it did every hard task of the role at least twice and got at least 14 of 15 easy questions right. A model that only had the three questions of the first round needs all three.
 
 | Set | Choice for each role |
 | --- | --- |
@@ -264,7 +264,7 @@ A model takes part in a role when it did both hard tasks at least twice and got 
 | **Ekonomik** | the lowest estimated API price of input and output |
 | **Optimize** | the best score within each provider (60% correct answers, 20% time, 20% output tokens), then the fastest of these models |
 
-The last three only consider models that are at most 7 points behind the best one, which is about one mistake in four answers. Nothing here measures `research`, `image_generation`, and `computer_use`, so Optimize keeps what it had for them. `--matrix` and `--results` can be repeated when the answers are in several files. Without `--rates`, **Ekonomik** stays empty. The file holds the prices per million tokens in USD:
+The last three only consider models that are at most 7 points behind the best one, because a smaller gap says little about a model. Nothing here measures `research`, `image_generation`, and `computer_use`, so Optimize keeps what it had for them. `--matrix` and `--results` can be repeated when the answers are in several files. Without `--rates`, **Ekonomik** stays empty. The file holds the prices per million tokens in USD:
 
 ```json
 {"currency": "USD", "models": {"claude:opus": {"input_usd_per_1m": 4, "output_usd_per_1m": 20}}}
@@ -276,27 +276,29 @@ The suggestions come from the newest finished round of the [hard tasks](#hard-ta
 
 | Role | Suggestion | Cheaper | On Gemini | On GPT |
 | --- | --- | --- | --- | --- |
-| `chief` | `opus` `xhigh`<br>100%, 14 s | `opus` `low`<br>100%, 11 s | `gemini-4-hydrogen-low`<br>100%, 15 s | `gpt-6.1-terra` `low`<br>100%, 17 s |
-| `reasoning` | `opus` `medium`<br>100%, 31 s | `sonnet` `low`<br>94%, 29 s | `gemini-helium-low`<br>88%, 25 s | `gpt-6-sol` `low`<br>88%, 64 s |
-| `execution` | `sonnet` `medium`<br>100%, 24 s | – | `gemini-4-carbon-low`<br>100%, 22 s | `gpt-6.3-astra` `medium`<br>100%, 33 s |
-| `debugging` | `opus` `medium`<br>100%, 49 s | `sonnet` `medium`<br>100%, 49 s | `gemini-4-carbon-low`<br>97%, 37 s | `gpt-6.2-sol` `low`<br>94%, 49 s |
-| `testing` | `opus` `medium`<br>96%, 37 s | – | `gemini-helium-low`<br>88%, 20 s | `gpt-6.3-astra` `medium`<br>75%, 34 s |
+| `chief` | `opus` `low`<br>100%, 73 s | `gpt-6.2-sol` `high`<br>100%, 118 s | `gemini-4-neon-medium`<br>100%, 215 s | `gpt-6.2-sol` `high`<br>100%, 118 s |
+| `reasoning` | `opus` `low`<br>100%, 40 s | `gpt-6.2-sol` `high`<br>100%, 72 s | `gemini-4-neon-medium`<br>100%, 208 s | `gpt-6.3-astra` `high`<br>100%, 69 s |
+| `execution` | `sonnet` `medium`<br>98%, 46 s | `gpt-6.1-terra` `high`<br>92%, 55 s | `gemini-4-carbon-low`<br>97%, 99 s | `gpt-6.3-astra` `medium`<br>99%, 141 s |
+| `debugging` | `sonnet` `medium`<br>100%, 48 s | – | `gemini-4-carbon-low`<br>97%, 31 s | `gpt-6.3-astra` `medium`<br>97%, 82 s |
+| `testing` | `opus` `medium`<br>97%, 31 s | `sonnet` `medium`<br>95%, 20 s | `gemini-4-neon-medium`<br>98%, 171 s | `gpt-6.3-astra` `medium`<br>96%, 38 s |
 
 The same answers give these [sets](#sets-from-the-hard-tasks):
 
 | Role | Kalite | Token | Ekonomik | Optimize |
 | --- | --- | --- | --- | --- |
-| `chief` | `opus` `low` | `gpt-6.1-terra` `low` | `haiku` `low` | `opus` `low` |
-| `reasoning` | `opus` `medium` | `opus` `medium` | `sonnet` `low` | `opus` `medium` |
-| `execution` | `gemini-helium-low` | `gpt-6.3-astra` `medium` | `gpt-6.2-sol` `medium` | `gemini-helium-low` |
-| `debugging` | `sonnet` `medium` | `gpt-6.2-sol` `low` | `gpt-6.2-sol` `low` | `gemini-4-carbon-low` |
-| `testing` | `opus` `medium` | `opus` `medium` | `opus` `medium` | `opus` `medium` |
+| `chief` | `opus` `low` | `gpt-6.3-astra` `high` | `gpt-6.2-sol` `high` | `opus` `low` |
+| `reasoning` | `opus` `low` | `gpt-6.3-astra` `high` | `gpt-6.2-sol` `high` | `opus` `low` |
+| `execution` | `gpt-6.3-astra` `medium` | `gpt-6.1-terra` `high` | `gpt-6.1-terra` `high` | `sonnet` `medium` |
+| `debugging` | `opus` `low` | `gemini-4-carbon-low` | `sonnet` `medium` | `gemini-4-carbon-low` |
+| `testing` | `gemini-4-neon-medium` | `gpt-6.3-astra` `medium` | `sonnet` `medium` | `sonnet` `medium` |
 
 - The benchmark has no tasks for `research`, `image_generation`, and `computer_use`.
-- For the `chief`, `opus` `low` was just as correct and a little faster; `xhigh` is the suggestion because the Chief also judges the work of the others, which no task here measures.
-- There are only four answers per model and role. Small differences between two models mean nothing.
+- `chief` and `reasoning` hardly tell the strongest models apart: several solved every task each time, so their time decides.
+- `opus` `low` was as good as `opus` `medium` in both roles and a little faster.
+- **Cheaper** is the model with the lowest estimated API price among those at most 7 points behind the best one.
+- There are 6 to 12 answers per model and role. Small differences between two models mean nothing.
 
-**[All rounds](benchmark/results/README.md)** are kept with their date, the results per task, and the score sheets.
+**[All rounds](benchmark/results/README.md)** are kept with their date and the results per task.
 
 ## Bidirectional Orchestra from Antigravity (`agy`)
 
