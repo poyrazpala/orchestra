@@ -195,7 +195,7 @@ Antigravity supports all ten roles. Execution tasks can use it for workspace edi
 
 ### Auto-Pause on `/model`
 
-On Codex, Antigravity (`agy`), and Claude Code, switching to a single model with `/model` after enabling Orchestra automatically pauses Orchestra so subsequent turns run purely on that selected model. Your saved roles stay, and chats that already received them are told to stop applying them:
+On Codex, Antigravity (`agy`), and Claude Code, switching to a single model with `/model` after enabling Orchestra automatically pauses Orchestra so subsequent turns run purely on that selected model. Your saved roles stay, and chats that already received them are told to stop applying them. In Antigravity and Claude Code, typing `/model` or `/effort` is enough, also when you keep the same model, change only the effort, or close the picker again:
 
 - **In Codex:** `/model` pauses Orchestra. Open `/orchestra` and save again to resume. `/persistent` and `/goal` keep the current model and do not pause.
 - **In Antigravity (`agy`):** `agy` uses an independent profile (`~/.orchestra/agy-orchestra.json`) that is off by default. Install the hook once; it puts the Chief in charge of the chat, checks your model choice before every model call, and pauses the profile until you invoke `/orchestra` again. A single prompt on another model (`/model MODEL PROMPT`) counts as a choice too:
@@ -207,7 +207,7 @@ On Codex, Antigravity (`agy`), and Claude Code, switching to a single model with
 
 The entry holds the full path of `hooks/agy_hook.py`. Run `./orchestra hook install --host antigravity` again after you move the checkout or update from a version that kept `agy_hook.py` in the root folder.
 
-- **In Claude Code:** the hook described [below](#orchestra-in-claude-code) pauses the Claude Code profile and tells you so. A change that Claude Code makes itself, such as a fallback to another model, does not pause anything.
+- **In Claude Code:** the hook described [below](#orchestra-in-claude-code) pauses the Claude Code profile and tells you so, at the latest with your next message. A change that Claude Code makes itself, such as a fallback to another model, does not pause anything.
 
 ### Role Benchmarks & Saved Model Sets
 

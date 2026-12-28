@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 from hooks import agy_hook
@@ -171,6 +172,58 @@ class Pause(HookCase):
         self.assertEqual(self.say(), "")
         self.orchestra("roles", "resume")
         self.assertIn("yalnızca aracısın", self.say())  # The chat stays on the model that the user has chosen.
+
+    def choose_effort(self, effort):
+        settings = json.loads(self.settings.read_text()) if self.settings.exists() else {}
+        self.settings.write_text(json.dumps({**settings, "modelSettings": {"claude-opus-5-6": {"effortLevel": effort}}}))
+
+    def test_choosing_another_effort_for_the_same_model_pauses(self):
+        self.choose_effort("xhigh")
+        self.assign(chief=OPUS)
+        self.open()
+        self.assertIn("Chief'i sensin", self.say())
+        self.choose_effort("low")
+        text, answer = self.call("UserPromptSubmit", prompt="Merhaba")
+        self.assertIn("artık açık değil", text)
+        self.assertIn("/orchestra", answer["systemMessage"])
+        self.assertEqual({key: self.state()[key] for key in ("active", "paused_by")}, {"active": False, "paused_by": "model"})
+        self.orchestra("roles", "resume")
+        self.assertIn("Chief'i sensin", self.say())  # The chosen effort counts from now on.
+        self.assertEqual(self.say(), "")
+
+    def test_profile_of_an_earlier_version_learns_the_effort_first(self):
+        self.choose_effort("high")
+        self.assign(chief=OPUS)
+        profile = json.loads(self.profile.read_text())
+        del profile["efforts_when_activated"], profile["activated_at"]
+        self.profile.write_text(json.dumps(profile))
+        self.open()
+        self.assertIn("Chief'i sensin", self.say())
+        self.choose_effort("low")
+        self.assertIn("artık açık değil", self.say())
+
+    def type(self, text):
+        with (self.settings.parent / "history.jsonl").open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"display": text, "timestamp": time.time_ns() // 1_000_000}) + "\n")
+
+    def test_typing_model_or_effort_pauses_even_without_a_change(self):
+        self.type("/model")  # Before the roles were assigned.
+        time.sleep(0.01)
+        self.assign(chief=OPUS)
+        self.open()
+        for text in ("/models", "./model yazdım", "/usage"):
+            self.type(text)
+        self.assertIn("Chief'i sensin", self.say())
+        for command in ("/model", "/effort", "/effort high"):
+            with self.subTest(command=command):
+                time.sleep(0.01)
+                self.type(command)
+                self.type("Merhaba")
+                self.assertIn("artık açık değil", self.say())
+                self.assertFalse(self.state()["active"])
+                time.sleep(0.01)
+                self.orchestra("roles", "resume")
+                self.assertIn("Chief'i sensin", self.say())
 
     def test_change_by_claude_code_itself_does_not_pause(self):
         self.assign(chief=OPUS)

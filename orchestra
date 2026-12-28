@@ -164,9 +164,9 @@ def save_profile(host, path, state):
         "paused_by": state["paused_by"] if not state["active"] else None,
         "roles": state["roles"],
     }
-    # Antigravity's hook pauses Orchestra when the user's model is no longer the one from this moment.
-    model = {"model_when_activated": agy_hook.selected_model()} if host == "antigravity" and normalized["active"] else {}
-    agy_hook.write_json(path, {**normalized, **model})
+    # The hooks pause Orchestra when the user's choice in /model is no longer the one from this moment.
+    choice = HOSTS[host].choice_when_activated() if normalized["active"] else {}
+    agy_hook.write_json(path, {**normalized, **choice})
     return normalized
 
 

@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -124,6 +125,27 @@ class ModelChoice(HookCase):
         self.assertActive(self.call(message("Çalış"), invocationNum=3))
         self.choose("Claude Opus 5.5 (Medium)")
         self.assertPaused(self.call(message("Çalış"), invocationNum=4))
+
+    def test_typing_model_or_effort_pauses_even_without_a_change(self):
+        def type_in(text):
+            time.sleep(0.01)
+            with (self.settings.parent / "history.jsonl").open("a") as handle:
+                handle.write(json.dumps({"display": text, "timestamp": time.time_ns() // 1_000_000}) + "\n")
+
+        profile = json.loads(self.profile.read_text())
+        del profile["activated_at"]  # As an earlier version has saved it.
+        self.profile.write_text(json.dumps(profile))
+        type_in("/model")
+        time.sleep(0.01)
+        self.assertActive(self.call(message("Merhaba")))
+        for command in ("/model", "/effort"):
+            with self.subTest(command=command):
+                type_in("/models")
+                self.assertActive(self.call(message("Merhaba")))
+                type_in(command)
+                self.assertPaused(self.call(message("Devam")))
+                time.sleep(0.01)
+                self.assertEqual(self.orchestra("roles", "resume").returncode, 0)
 
     def test_resuming_accepts_the_new_model(self):
         self.choose("Claude Opus 5.5 (Medium)")

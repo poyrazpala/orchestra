@@ -13,12 +13,13 @@ from pathlib import Path
 import re
 import shlex
 import sys
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))  # Isolated Python looks for modules nowhere else.
 
 from hooks.agy_hook import (QUOTES, WINDOWS, agent_name, chat_folder, chief_rules, orchestra_command, orchestra_home, partners,
-                            roster, write_json)
+                            roster, typed_choice, write_json)
 
 
 EVENTS = ("SessionStart", "UserPromptSubmit", "PostModelSwitch")
@@ -174,6 +175,26 @@ def chat_model(event, state):
         return None
 
 
+def saved_efforts():
+    """The effort that /model or /effort has saved for each model. Claude Code does not report this change to a hook."""
+    try:
+        saved = read_settings().get("modelSettings") or {}
+        return {model: own["effortLevel"] for model, own in saved.items() if own.get("effortLevel")}
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def choice_when_activated():
+    """What the profile keeps to notice a later choice of a model or an effort."""
+    return {"efforts_when_activated": saved_efforts(), "activated_at": time.time_ns() // 1_000_000}
+
+
+def has_chosen(profile):
+    """Has the user chosen a model or an effort since Orchestra was activated, even the same one again?"""
+    before, now = profile["efforts_when_activated"], saved_efforts()
+    return None not in (before, now) and before != now or typed_choice(config_folder() / "history.jsonl", profile["activated_at"])
+
+
 def lead(roles, event, state, folder, request=None):
     """Tell the chat once that it is the Chief, or have it pass every message on to the Chief's own session."""
     chief = roles.get("chief") or roles.get("chef")
@@ -224,6 +245,12 @@ def answer(event):
             text = lead(roles, event, state, folder)  # The summary has replaced what the chat was told.
     elif name == "UserPromptSubmit":
         request = event["prompt"].strip()
+        if active:
+            if "activated_at" not in profile:  # Saved by a version that did not keep it.
+                write_json(path, {**profile, **choice_when_activated()})
+            elif has_chosen(profile):
+                write_json(path, {**profile, "active": False, "paused_by": "model"})
+                active, notice = False, {"systemMessage": PAUSED}
         if request.startswith("/orchestra"):
             state.pop("told", None)  # The user wants to be sure, so the next message says it again.
         elif re.match(r"<(task-notification|[\w-]*message)\b", request):

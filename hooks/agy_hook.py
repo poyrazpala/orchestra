@@ -172,6 +172,31 @@ def selected_model():
         return None
 
 
+def choice_when_activated():
+    """What the profile keeps to notice a later choice of a model."""
+    return {"model_when_activated": selected_model(), "activated_at": time.time_ns() // 1_000_000}
+
+
+def typed_choice(history, since):
+    """Has the user typed /model or /effort since then? Saving the same choice again changes nothing else to go by."""
+    try:
+        with open(history, "rb") as handle:
+            handle.seek(max(0, os.fstat(handle.fileno()).st_size - 256 * 1024))
+            lines = handle.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return False
+    for line in reversed(lines):
+        try:
+            row = json.loads(line)
+            if row["timestamp"] <= since:
+                return False
+            if re.match(r"/(model|effort)(\s|$)", row["display"].strip()):
+                return True
+        except (ValueError, LookupError, TypeError, AttributeError):
+            continue
+    return False
+
+
 def read_settings():
     return json.loads((Path.home() / ".gemini/antigravity-cli/settings.json").read_text(encoding="utf-8"))
 
@@ -265,9 +290,13 @@ def answer(event):
     request = request.removeprefix("<USER_REQUEST>").strip()
     note = NOTE
     if profile["active"]:
+        if "activated_at" not in profile:  # Saved by a version that did not keep it.
+            profile = {**choice_when_activated(), **profile}
+            write_json(path, profile)
         # The settings also show a choice made before the first message or during a turn.
         before, now = profile.get("model_when_activated"), selected_model()
-        if SWITCH.search(notes) or (before and now and before != now):
+        typed = typed_choice(Path.home() / ".gemini/antigravity-cli/history.jsonl", profile["activated_at"])
+        if SWITCH.search(notes) or (before and now and before != now) or typed:
             write_json(path, {**profile, "active": False, "paused_by": "model"})
         elif not request or request.startswith("/orchestra"):
             return {}
