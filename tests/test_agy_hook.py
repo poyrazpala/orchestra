@@ -147,6 +147,17 @@ class ModelChoice(HookCase):
                 time.sleep(0.01)
                 self.assertEqual(self.orchestra("roles", "resume").returncode, 0)
 
+    def test_the_name_alone_opens_orchestra_again(self):
+        for word in ("orchestra", "/orchestra"):
+            with self.subTest(word=word):
+                self.assertEqual(self.orchestra("roles", "pause").returncode, 0)
+                self.call(message("orchestra nedir?"))
+                self.assertFalse(self.state()["active"])
+                text = self.text(self.call(message(word, ("A", "B"))))
+                self.assertEqual("roles show --host antigravity" in text, word != "/orchestra")
+                self.assertTrue(self.state()["active"])
+                self.assertActive(self.call(message("Devam")))
+
     def test_resuming_accepts_the_new_model(self):
         self.choose("Claude Opus 5.5 (Medium)")
         self.assertPaused(self.call(message("Merhaba")))

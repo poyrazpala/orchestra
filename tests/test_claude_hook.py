@@ -225,6 +225,29 @@ class Pause(HookCase):
                 self.orchestra("roles", "resume")
                 self.assertIn("Chief'i sensin", self.say())
 
+    def test_the_name_alone_opens_orchestra_again(self):
+        self.assign(chief=OPUS)
+        self.open()
+        for word in ("orchestra", "Orchestra", "/orchestra"):
+            with self.subTest(word=word):
+                self.orchestra("roles", "pause")
+                for other in ("orchestra nedir?", "/orchestra pause"):
+                    self.say(other)
+                    self.assertFalse(self.state()["active"])
+                text, answer = self.call("UserPromptSubmit", prompt=word)
+                self.assertEqual("roles show --host claude" in text, word != "/orchestra")
+                self.assertIn("yeniden açıldı", answer["systemMessage"])
+                self.assertTrue(self.state()["active"])
+                self.assertNotIn("systemMessage", self.call("UserPromptSubmit", prompt=word)[1])  # It is open already.
+                self.assertIn("Chief'i sensin", self.say())
+        self.assertEqual(self.waiting(), [])
+
+    def test_name_alone_without_roles_does_nothing(self):
+        self.assign(chief=OPUS)
+        self.orchestra("roles", "clear")
+        self.assertEqual(self.call("UserPromptSubmit", prompt="orchestra"), ("", {}))
+        self.assertFalse(self.state()["active"])
+
     def test_change_by_claude_code_itself_does_not_pause(self):
         self.assign(chief=OPUS)
         self.open()

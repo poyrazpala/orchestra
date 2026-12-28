@@ -278,6 +278,16 @@ def lead(roles, event, transcript, request):
     return f"{tag} {text}"
 
 
+def asks_to_open(request):
+    """`orchestra` or `/orchestra` alone opens a paused Orchestra again."""
+    return re.fullmatch(r"/?orchestra", request.strip(), re.I) is not None
+
+
+def opened(host):
+    return (f"Kullanıcı yalnız `orchestra` yazdı. Orchestra şu an açık, yeniden açıp açmamayı sorma. "
+            f"`{orchestra_command()} roles show --host {host}` çalıştır (gerekirse sandbox dışında) ve rol tablosunu göster.")
+
+
 def answer(event):
     if os.environ.get("ORCHESTRA_TASK") or event.get("rootConversationId") != event.get("conversationId"):
         return {}  # A task that Orchestra started, or a subagent: the user does not pick models there.
@@ -289,7 +299,10 @@ def answer(event):
     request, _, notes = newest_message(transcript).rpartition("</USER_REQUEST>")
     request = request.removeprefix("<USER_REQUEST>").strip()
     note = NOTE
-    if profile["active"]:
+    if asks_to_open(request):
+        write_json(path, {**profile, "active": True, "paused_by": None, **choice_when_activated()})
+        note = None if request.startswith("/") else opened("antigravity")  # The skill of /orchestra shows the roles itself.
+    elif profile["active"]:
         if "activated_at" not in profile:  # Saved by a version that did not keep it.
             profile = {**choice_when_activated(), **profile}
             write_json(path, profile)

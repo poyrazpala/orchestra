@@ -18,7 +18,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))  # Isolated Python looks for modules nowhere else.
 
-from hooks.agy_hook import (QUOTES, WINDOWS, agent_name, chat_folder, chief_rules, orchestra_command, orchestra_home, partners,
+from hooks.agy_hook import (QUOTES, WINDOWS, agent_name, asks_to_open, chat_folder, chief_rules, orchestra_command, opened, orchestra_home, partners,
                             roster, typed_choice, write_json)
 
 
@@ -31,6 +31,7 @@ ENDED = (
     "sağlayıcıya veya başka bir modele devretme, seçili modelle kendin yap. Kullanıcı /orchestra yazana kadar böyle "
     "devam et."
 )
+REOPENED = "Orchestra yeniden açıldı."
 PAUSED = "Orchestra duraklatıldı, çünkü /model ile tek bir model seçtin. Tekrar açmak için /orchestra yaz."
 WAIT = (
     "Komutu tek başına ve run_in_background true ile başlat, çünkü iş dakikalar sürebilir. Bash sandbox'ı açıksa "
@@ -230,7 +231,8 @@ def answer(event):
         before = json.loads((folder / STATE).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         before = {}
-    if not active and not before:
+    opens = name == "UserPromptSubmit" and bool(roles) and asks_to_open(event["prompt"])
+    if not active and not before and not opens:
         return {}  # Orchestra has nothing to do with this chat.
     state, text, notice = dict(before), "", {}
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -245,14 +247,18 @@ def answer(event):
             text = lead(roles, event, state, folder)  # The summary has replaced what the chat was told.
     elif name == "UserPromptSubmit":
         request = event["prompt"].strip()
-        if active:
+        if opens:
+            write_json(path, {**profile, "active": True, "paused_by": None, **choice_when_activated()})
+            notice = {} if active else {"systemMessage": REOPENED}
+        elif active:
             if "activated_at" not in profile:  # Saved by a version that did not keep it.
                 write_json(path, {**profile, **choice_when_activated()})
             elif has_chosen(profile):
                 write_json(path, {**profile, "active": False, "paused_by": "model"})
                 active, notice = False, {"systemMessage": PAUSED}
-        if request.startswith("/orchestra"):
+        if opens or request.startswith("/orchestra"):
             state.pop("told", None)  # The user wants to be sure, so the next message says it again.
+            text = "" if request.startswith("/") else opened("claude")  # The skill of /orchestra shows the roles itself.
         elif re.match(r"<(task-notification|[\w-]*message)\b", request):
             # A background command or another session has written this.
             text = RELAY if active and state.get("relays") and request.startswith("<task") else ""
