@@ -241,6 +241,28 @@ The default checkpoint is `$ORCHESTRA_HOME/benchmark-matrix-checkpoint.json` (de
 
 The models of the matrix and of the hard tasks work without tools, subagents, and your global instructions, such as `~/.codex/AGENTS.md`. Codex and Antigravity have no setting for the last one, so on macOS its sandbox hides these files from them. On other systems both still read them.
 
+### Benchmark V3 for the Chief
+
+A Chief chooses two evidence sources, receives their recorded outputs and a change in the situation, then answers four questions. The two turns use separate calls. The evidence simulates tools and agent reports. No live project, shell or subagent is involved. The [ten scenarios](benchmark/v3/cases.py) cover architecture, delegation, code review, conflicting reports, recovery, requirements, context handoff, verification, integration and a staged release. Levels 1–5 are estimates.
+
+```sh
+./benchmark/orchestra-v3 list
+# Check the remaining budget offline. A new three-model comparison needs at most 300 calls.
+./benchmark/orchestra-v3 run --dry-run --max-calls 300 \
+  --candidate chief=claude:opus:low --candidate chief=claude:opus:xhigh \
+  --candidate chief=codex:gpt-6.3-astra:high
+# A live pilot uses at most two calls.
+./benchmark/orchestra-v3 run --candidate chief=claude:opus:low --task verification --repeats 1 --max-calls 2
+./benchmark/orchestra-v3 show --json
+./benchmark/orchestra-v3 report
+```
+
+Remove `--dry-run` from the comparison to use provider quotas. The call limit must cover all remaining turns before any calls start. Repeat the same command to resume, including after a quota stop. Each completed first turn is saved before the second call. A provider error such as a timeout counts as a zero and appears in the error count. The checkpoint holds raw answers at `$ORCHESTRA_HOME/benchmark-v3.json` (default `~/.orchestra/benchmark-v3.json`). Use `--store PATH` before the command for an independent run or when the cases, grader or timeout change. V3 leaves older rounds, published sets and active assignments untouched.
+
+Each question requires the exact set of option IDs. Evidence selection earns half the verification points. The score gives 30 points to outcome, 20 to design, 15 to delegation, 15 to verification, 15 to reliability and 5 to speed. Reliability averages each scenario’s worst result across repeats. Speed scales with answer quality and earns its full share at 60 seconds or less for both turns combined. The report also shows per-task results, the worst answer, variation across repeats and token counts.
+
+A comparison needs two or more candidates with at least five answers on **every** scenario. It uses the same number of repeats per task for each eligible candidate, starting with the earliest. Leaders share the top spot within two percentage points of the best quality including reliability, with speed excluded. The two-point tolerance is a reporting rule.
+
 ### Hard Tasks
 
 The questions of the matrix are short, and good models answer nearly all of them. `./benchmark/orchestra-hard` gives a model two to four harder tasks for each of the five roles:

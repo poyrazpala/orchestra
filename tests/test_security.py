@@ -151,7 +151,7 @@ class PublishedFiles(unittest.TestCase):
     def test_nothing_points_outside_and_only_programs_can_be_started(self):
         self.assertEqual([name for name, path in FILES.items() if path.is_symlink()], [])
         self.assertEqual({name for name, path in FILES.items() if os.access(path, os.X_OK)}, {
-            "orchestra", "benchmark/orchestra-benchmark", "benchmark/orchestra-hard", "benchmark/orchestra-matrix",
+            "orchestra", "benchmark/orchestra-benchmark", "benchmark/orchestra-hard", "benchmark/orchestra-matrix", "benchmark/orchestra-v3",
             ".agents/skills/antigravity-delegation/scripts/delegate.py",
         } if not tests.WINDOWS else set(FILES))  # Windows does not know such a mark.
 
