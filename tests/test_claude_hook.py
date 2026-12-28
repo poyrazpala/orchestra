@@ -85,6 +85,14 @@ class Chief(HookCase):
         self.assertIn(f"{COMMAND} agent ROL 'mesaj' --host claude", text)
         self.assertEqual((self.say("Devam"), self.say("<task-notification>"), self.waiting()), ("", "", []))
 
+    def test_rules_for_listeners_are_told_only_when_one_has_a_model(self):
+        rules = agy_hook.media_rules()
+        self.assign(testing=GEMINI)
+        self.open()
+        self.assertNotIn(rules, self.say())
+        self.assign(video_engineer=GEMINI)
+        self.assertIn(rules, self.say())
+
     def test_chat_without_a_chief_leads_with_its_own_model(self):
         self.assign(testing=GEMINI)
         self.open("claude-haiku-5-5")

@@ -62,6 +62,8 @@ NEXT_MESSAGE = "Bu mesaj da kaydedildi. Chief'e ilet ve yanıtını olduğu gibi
 NO_SECOND_MODEL = {"fallbacks": ("chief",), "partners": ("chief", "computer_use")}
 PARTNER_RULE = ("- Eşi olan rolden iki yanıt gelir: ortak bulguları birleştir, ayrıldıkları yeri kanıta bakarak "
                 "kendin karara bağla.")
+# The roles that listen to and watch what others have made.
+MEDIA_ROLES = ("sound_engineer", "video_engineer")
 
 
 # PowerShell before version 7.3 loses a " inside a message.
@@ -106,6 +108,14 @@ def chief_rules():
     return (ROOT / "native/orchestra_chief_rules.md").read_text(encoding="utf-8").strip()
 
 
+def media_rules():
+    """What the Chief has to know about the listeners, or "" if the file cannot be read. A chat goes on without it."""
+    try:
+        return (ROOT / "native/orchestra_media_rules.md").read_text(encoding="utf-8").strip()
+    except (OSError, ValueError):
+        return ""
+
+
 def agent_name(selection):
     effort = selection.get("effort")
     return f"{selection['provider']} {selection['model']}" + (f", efor {effort}" if effort else "")
@@ -136,7 +146,7 @@ def partners(host):
 
 
 def roster(roles, partners=None):
-    """The Chief's agents, one per line, and the rule for partners if there is one."""
+    """The Chief's agents, one per line, and the rules for partners and listeners if there are any."""
     lines, paired = [], False
     for role, selection in roles.items():
         if role in ("chief", "chef"):
@@ -149,6 +159,8 @@ def roster(roles, partners=None):
         lines.append(line)
     if paired:
         lines.append(PARTNER_RULE)
+    if any(role in roles for role in MEDIA_ROLES) and (rules := media_rules()):
+        lines.append(rules)
     return "\n".join(lines) or "- (rol atanmadı, işi kendin yap)"
 
 

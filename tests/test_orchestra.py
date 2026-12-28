@@ -527,6 +527,80 @@ class TerminalFlow(TerminalCase):
                 self.save([{"id": "a", "provider": "claude", "model": "opus", "role": role, "prompt": "p"}])
                 self.assertIn("a için Claude kullanılamaz", self.invoke("run", str(self.plan), "--dry-run").stderr)
 
+    def test_listening_roles_take_only_gemini_models_on_antigravity(self):
+        self.env["ORCHESTRA_HOME"] = str(self.workspace / "orchestra-home")
+        refused = (("codex", "gpt-a", "Antigravity gerekli"), ("claude", "opus", "Antigravity gerekli"),
+                   ("opencode", "opencode/big-pickle", "OpenCode"),
+                   ("antigravity", "claude-opus-5-5-low", "bir Gemini modeli gerekli"),
+                   ("antigravity", "Claude Opus 5.5 (Low)", "bir Gemini modeli gerekli"),
+                   ("antigravity", "5.5", "bir Gemini modeli gerekli"),  # agy would complete it to a Claude model.
+                   ("antigravity", "gpt-oss-120b", "bir Gemini modeli gerekli"))
+        for role in ("sound_engineer", "video_engineer"):
+            for provider, model, reason in refused:
+                for extra in ((), ("--fallback",), ("--partner",)):
+                    with self.subTest(role=role, model=model, extra=extra):
+                        result = self.invoke("roles", "set", role, provider, model, *extra)
+                        self.assertEqual(result.returncode, 2, result.stdout)
+                        self.assertIn(reason, result.stderr)
+                with self.subTest(role=role, model=model, where="plan"):
+                    self.save([{"id": "a", "provider": provider, "model": model, "role": role, "prompt": "p"}])
+                    self.assertIn(reason, self.invoke("run", str(self.plan), "--dry-run").stderr)
+                    self.plan.unlink()
+            for model, extra in (("gemini-a", ()), ("gemini-b", ("--fallback",)), ("gemini-c", ("--partner",))):
+                result = self.invoke("roles", "set", role, "antigravity", model, *extra, "--host", "antigravity")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(model, result.stdout)
+
+    def test_plan_gives_a_listener_its_file_and_needs_it_to_have_a_model(self):
+        listen = {"id": "listen", "role": "sound_engineer", "prompt": "Listen", "files": ["out.wav"],
+                  "depends_on": ["make"]}
+        make = {"id": "make", "role": "execution", "prompt": "Make", "write": True}
+        unassigned = self.role_plan({}, [make, listen])
+        self.assertEqual(unassigned.returncode, 2, unassigned.stdout)
+        self.assertIn("sound_engineer rolüne model atanmamış", unassigned.stderr)
+        self.assertFalse(self.plan.exists())
+
+        selection = {"sound_engineer": {"provider": "antigravity", "model": "gemini-test"}}
+        planned = self.role_plan(selection, [make, listen])
+        self.assertEqual(planned.returncode, 0, planned.stderr)
+        task = json.loads(self.plan.read_text())["tasks"][1]
+        self.assertEqual((task["provider"], task["model"], task["files"]), ("antigravity", "gemini-test", ["out.wav"]))
+        prompt = (self.workspace / "planner-prompt").read_text(encoding="utf-8")
+        self.assertIn("sound_engineer üretilmiş sesi dinler", prompt)
+
+    def test_a_listener_in_a_plan_needs_a_file_and_never_writes(self):
+        (self.workspace / "out.wav").write_bytes(b"RIFF")
+        task = {"id": "a", "provider": "antigravity", "model": "gemini-test", "role": "sound_engineer", "prompt": "p"}
+        for extra, reason in (({}, "dosyayı files alanına yaz"), ({"write": True}, "write false olmalı"),
+                              ({"files": ["out.wav"]}, "")):
+            with self.subTest(extra=extra):
+                self.plan.unlink(missing_ok=True)
+                self.save([{**task, **extra}])
+                result = self.invoke("run", str(self.plan), "--dry-run")
+                self.assertEqual(result.returncode, 2 if reason else 0, result.stderr)
+                self.assertIn(reason, result.stderr)
+
+    def test_only_a_listener_may_get_a_file_that_is_still_to_be_made(self):
+        agy = {"provider": "antigravity", "model": "gemini-test", "prompt": "p", "files": ["out.wav"]}
+        make = {"id": "make", "provider": "codex", "model": "m", "prompt": "p", "write": True}
+        check = {"id": "check", "provider": "codex", "model": "m", "prompt": "p", "depends_on": ["make"]}
+        for name, tasks, accepted in (
+            ("direct", [make, {**agy, "id": "a", "role": "sound_engineer", "depends_on": ["make"]}], True),
+            ("through a reading task", [make, check, {**agy, "id": "a", "role": "video_engineer",
+                                                      "depends_on": ["check"]}], True),
+            ("no dependency", [make, {**agy, "id": "a", "role": "sound_engineer"}], False),
+            ("nothing writes", [{**make, "write": False}, {**agy, "id": "a", "role": "sound_engineer",
+                                                           "depends_on": ["make"]}], False),
+            ("another role", [make, {**agy, "id": "a", "role": "testing", "depends_on": ["make"]}], False),
+        ):
+            with self.subTest(name):
+                self.plan.unlink(missing_ok=True)
+                self.save(tasks)
+                result = self.invoke("run", str(self.plan), "--dry-run")
+                self.assertEqual(result.returncode, 0 if accepted else 2, result.stderr)
+                if not accepted:
+                    self.assertIn("bir dosya seç", result.stderr)
+
     def test_opencode_models_execution_only_roles_and_task_execution(self):
         self.env["ORCHESTRA_HOME"] = str(self.workspace / "orchestra-home")
 
@@ -628,7 +702,7 @@ class TerminalFlow(TerminalCase):
     def test_antigravity_roles_set_allows_antigravity_chief_and_computer_use(self):
         self.env["ORCHESTRA_HOME"] = str(self.workspace / "orchestra-home")
         for role in ("chief", "execution", "reasoning", "debugging", "testing", "research",
-                     "image_generation", "computer_use"):
+                     "image_generation", "computer_use", "sound_engineer", "video_engineer"):
             with self.subTest(role=role):
                 ok = self.invoke("roles", "--json", "set", role, "antigravity", "gemini-test")
                 self.assertEqual(ok.returncode, 0, ok.stderr)
@@ -643,7 +717,7 @@ class TerminalFlow(TerminalCase):
                     self.assertEqual(opencode.returncode, 2, opencode.stderr)
                     self.assertIn("OpenCode", opencode.stderr)
 
-    def test_roles_show_prints_all_eight_roles_table_and_accepts_trailing_flags(self):
+    def test_roles_show_prints_all_ten_roles_table_and_accepts_trailing_flags(self):
         custom_file = self.workspace / "custom-agy-profile.json"
         self.assertEqual(
             self.invoke(
@@ -673,7 +747,8 @@ class TerminalFlow(TerminalCase):
         self.assertIn("Antigravity Orchestra: Etkin", output)
         self.assertIn("| # | Rol | Sağlayıcı | Model | Efor |", output)
         for index, role in enumerate(
-            ("chief", "reasoning", "execution", "debugging", "testing", "research", "image_generation", "computer_use"),
+            ("chief", "reasoning", "execution", "debugging", "testing", "research", "image_generation", "computer_use",
+             "sound_engineer", "video_engineer"),
             start=1,
         ):
             self.assertIn(f"| {index} | `{role}` |", output)
@@ -833,6 +908,24 @@ class LoadedProgram(unittest.TestCase):
             loader.exec_module(cls.orchestra)
         finally:
             sys.path.remove(str(CLI.parent))
+
+
+class ListenerInPlan(LoadedProgram):
+    def test_plan_tells_a_listener_what_its_role_needs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory).resolve()
+            (folder / "out.wav").write_bytes(b"RIFF")
+            plan = folder / "plan.json"
+            plan.write_text(json.dumps({"tasks": [{"id": "a", "provider": "antigravity", "model": "gemini-test",
+                                                   "role": "sound_engineer", "prompt": "Listen",
+                                                   "files": ["out.wav"]}]}), encoding="utf-8")
+            workspace, tasks = self.orchestra.validate(json.loads(plan.read_text()), plan)
+            prompts = []
+            with patch.object(self.orchestra, "run_task",
+                              lambda task, workspace, prompt: prompts.append(prompt) or "ok"), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(self.orchestra.execute(tasks, workspace, plan, 1), 0)
+            self.assertIn("gerçekten dinle", prompts[0])
 
 
 class RunResults(LoadedProgram):

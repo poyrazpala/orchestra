@@ -41,12 +41,29 @@ fn benchmark_path(dir: &std::path::Path) -> std::path::PathBuf {
 }
 
 #[tokio::test]
+async fn sets_saved_before_the_listening_roles_still_load() {
+    use crate::chatwidget::orchestra_panel::load_benchmark_store;
+    let store_dir = tempfile::tempdir().unwrap();
+    let store_file = benchmark_path(store_dir.path());
+    let mut data: serde_json::Value = serde_json::from_str(BENCHMARK_V2_JSON).unwrap();
+    data["omitted_roles"] = serde_json::json!({
+        "quality": [], "token_savings": [], "economic": [],
+        "optimized": ["research", "image_generation", "computer_use"]
+    });
+    data["profiles"]["optimized"] = serde_json::json!({
+        "testing": {"provider": "codex", "model": "o-test"}
+    });
+    std::fs::write(&store_file, data.to_string()).unwrap();
+    let loaded = load_benchmark_store(&store_file).unwrap();
+    assert!(format!("{loaded:?}").contains("o-test"), "{loaded:?}");
+}
+
+#[tokio::test]
 async fn sets_row_is_appended_after_save_preserving_order() {
     let (mut chat, _events, _operations) = chat_with_thread().await;
     chat.open_orchestra_panel(None);
     press_down(&mut chat, SAVE_DOWNS);
-    let popup = render_bottom_popup(&chat, 100);
-    assert!(popup.contains("› 9. Kaydet"), "{popup}");
+    assert_selected(&chat, "Kaydet");
     press_down(&mut chat, 1);
     let popup = render_bottom_popup(&chat, 100);
     assert!(
@@ -103,7 +120,7 @@ async fn optimized_set_previews_tool_role_and_saves_only_the_overlay() {
     assert!(preview.contains("Set: Optimize (run-1)"), "{preview}");
     assert!(preview.contains("balanced-ui"), "{preview}");
     assert!(!overlay_path.exists());
-    let save = press_char(&mut chat, &mut events, '9');
+    let save = press_save(&mut chat, &mut events);
     chat.handle_orchestra_panel_event(save);
     let overlay: serde_json::Value =
         serde_json::from_slice(&std::fs::read(overlay_path).unwrap()).unwrap();
@@ -170,10 +187,12 @@ async fn set_selection_previews_with_manual_merge_and_save_writes_only_overlay()
     let models: Vec<CatalogModel> =
         serde_json::from_str(r#"[{"model":"edited-test","efforts":["low"]}]"#).unwrap();
     chat.handle_orchestra_panel_event(E::Models(draft, role, Provider::Codex, models.into()));
-    for key in ['1', '2', '9'] {
+    for key in ['1', '2'] {
         let next = press_char(&mut chat, &mut events, key);
         chat.handle_orchestra_panel_event(next);
     }
+    let save = press_save(&mut chat, &mut events);
+    chat.handle_orchestra_panel_event(save);
 
     // Saving writes only the active-set snapshot and preserves the manual file untouched.
     assert!(overlay_path.exists());
@@ -243,7 +262,7 @@ async fn manual_selection_and_save_restores_manual_profile_and_removes_overlay()
     assert!(popup.contains("manual-research"), "{popup}");
 
     // Save restores manual profile and deletes the overlay.
-    let save = press_char(&mut chat, &mut events, '9');
+    let save = press_save(&mut chat, &mut events);
     chat.handle_orchestra_panel_event(save);
     assert!(!overlay_path.exists());
     let effective = chat.orchestra_roles_json().unwrap();
@@ -389,10 +408,12 @@ async fn failed_manual_save_restores_previous_manual_file_and_keeps_pause() {
     let models: Vec<CatalogModel> =
         serde_json::from_str(r#"[{"model":"new-reason","efforts":["high"]}]"#).unwrap();
     chat.handle_orchestra_panel_event(E::Models(draft, role, Provider::Codex, models.into()));
-    for key in ['1', '2', '9'] {
+    for key in ['1', '2'] {
         let next = press_char(&mut chat, &mut events, key);
         chat.handle_orchestra_panel_event(next);
     }
+    let save = press_save(&mut chat, &mut events);
+    chat.handle_orchestra_panel_event(save);
 
     let popup = render_bottom_popup(&chat, 100);
     assert!(popup.contains("Kaydedilemedi"), "{popup}");
@@ -436,7 +457,7 @@ async fn failed_set_save_preserves_manual_profile_and_pause_state() {
     let select = press_char(&mut chat, &mut events, '1');
     chat.handle_orchestra_panel_event(select);
 
-    let save = press_char(&mut chat, &mut events, '9');
+    let save = press_save(&mut chat, &mut events);
     chat.handle_orchestra_panel_event(save);
     let popup = render_bottom_popup(&chat, 100);
     assert!(popup.contains("Kaydedilemedi"), "{popup}");
@@ -467,10 +488,12 @@ async fn corrupt_pause_marker_blocks_manual_and_overlay_save_without_writing_pro
     let models: Vec<CatalogModel> =
         serde_json::from_str(r#"[{"model":"new-reason","efforts":["high"]}]"#).unwrap();
     chat.handle_orchestra_panel_event(E::Models(draft, role, Provider::Codex, models.into()));
-    for key in ['1', '2', '9'] {
+    for key in ['1', '2'] {
         let next = press_char(&mut chat, &mut events, key);
         chat.handle_orchestra_panel_event(next);
     }
+    let save = press_save(&mut chat, &mut events);
+    chat.handle_orchestra_panel_event(save);
     let popup = render_bottom_popup(&chat, 100);
     assert!(popup.contains("Kaydedilemedi"), "{popup}");
     assert!(pause_path.is_dir());
@@ -489,10 +512,12 @@ async fn corrupt_pause_marker_blocks_manual_and_overlay_save_without_writing_pro
     let models: Vec<CatalogModel> =
         serde_json::from_str(r#"[{"model":"edited-test","efforts":["low"]}]"#).unwrap();
     chat.handle_orchestra_panel_event(E::Models(draft, role, Provider::Codex, models.into()));
-    for key in ['1', '2', '9'] {
+    for key in ['1', '2'] {
         let next = press_char(&mut chat, &mut events, key);
         chat.handle_orchestra_panel_event(next);
     }
+    let save = press_save(&mut chat, &mut events);
+    chat.handle_orchestra_panel_event(save);
     let popup = render_bottom_popup(&chat, 100);
     assert!(popup.contains("Kaydedilemedi"), "{popup}");
     assert!(pause_path.is_dir());
@@ -534,7 +559,7 @@ async fn corrupt_manual_blocks_open_save_and_preserves_healthy_active_set_on_sel
     );
     assert!(popup.contains("q-reason"), "{popup}");
 
-    let save = press_char(&mut chat, &mut events, '9');
+    let save = press_save(&mut chat, &mut events);
     chat.handle_orchestra_panel_event(save);
     assert_eq!(
         std::fs::read_to_string(&manual_path).unwrap(),
@@ -597,7 +622,7 @@ async fn missing_manual_is_valid_empty_profile_on_select_manual() {
     assert!(!popup.contains("okunamadı"), "{popup}");
     assert!(!popup.contains("engellendi"), "{popup}");
 
-    let save = press_char(&mut chat, &mut events, '9');
+    let save = press_save(&mut chat, &mut events);
     chat.handle_orchestra_panel_event(save);
     assert!(!overlay_path.exists());
     assert_eq!(std::fs::read_to_string(&manual_path).unwrap(), "{}");

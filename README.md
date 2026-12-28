@@ -1,6 +1,6 @@
 # Orchestra
 
-Let one model lead and give the rest of the work to others. You talk to the **Chief**, which directs up to seven subagents on **Codex CLI**, **Antigravity (`agy`)**, **Claude Code (`claude`)**, and **OpenCode (`opencode`)**, checks their results, and sends corrections back. You choose the model of every role. Orchestra can also run a written task plan from the terminal and collect the results in one place.
+Let one model lead and give the rest of the work to others. You talk to the **Chief**, which directs up to nine subagents on **Codex CLI**, **Antigravity (`agy`)**, **Claude Code (`claude`)**, and **OpenCode (`opencode`)**, checks their results, and sends corrections back. You choose the model of every role. Orchestra can also run a written task plan from the terminal and collect the results in one place.
 
 ## Quick Start
 
@@ -41,7 +41,7 @@ Build the patched local Codex CLI to get a native `/orchestra` TUI panel. On mac
 
 Interactive launches check for updates in the background once every 24 hours or sooner if the official CLI on `PATH` was updated. Run `./orchestra update` to check immediately or retry a failed build. The next launch uses the updated binary after the build succeeds. Build errors are recorded in `.orchestra/native/update.log` for background checks. If a release changes the TUI source layout, follow `AGENTS.md` to update the patch while the existing binary stays available.
 
-Type `/orchestra` and press Enter inside Codex to open the role-model panel. From top to bottom, the eight roles are **Chief** (saved under the `chief` JSON key), **Reasoning**, **Execution**, **Debugging**, **Testing**, **Research**, **Image Generation**, and **Computer Use**, followed by **Kaydet** and **Kayıtlı model setleri**. The provider picker shows static role-aware model suggestions, and **Kayıtlı model setleri** lets you preview and activate saved benchmark sets or switch back to **Manuel**. Navigate with arrow keys, press Enter to select, and Esc to close. Rust panel sources live in `native/`. `/orchestra usage` and `/orchestra doctor` show the output of these commands in the chat instead of the panel; any other text after `/orchestra` is kept as your request.
+Type `/orchestra` and press Enter inside Codex to open the role-model panel. From top to bottom, the ten roles are **Chief** (saved under the `chief` JSON key), **Reasoning**, **Execution**, **Debugging**, **Testing**, **Research**, **Image Generation**, **Computer Use**, **Sound Engineer**, and **Video Engineer**, followed by **Kaydet** and **Kayıtlı model setleri**. The provider picker shows static role-aware model suggestions, and **Kayıtlı model setleri** lets you preview and activate saved benchmark sets or switch back to **Manuel**. Navigate with arrow keys, press Enter to select, and Esc to close. The number keys reach the first nine rows. Rust panel sources live in `native/`. `/orchestra usage` and `/orchestra doctor` show the output of these commands in the chat instead of the panel; any other text after `/orchestra` is kept as your request.
 
 ### The Chief and Its Subagents
 
@@ -147,16 +147,34 @@ Whether agents may work without a question is your decision, so Orchestra never 
 
   Claude Code reads such a rule before the classifier. From then on nobody checks what the agents are told, so choose this only for projects where you would let them work alone. The limits in the table and the [two safeguards](#the-chief-and-its-subagents) stay in place.
 
+### Sound and Video
+
+Codex and Claude Code cannot listen to audio. Two roles do it for them: `sound_engineer` listens to sound, and `video_engineer` watches video. They produce nothing.
+
+1. A role makes the file with code.
+2. The Chief has a listener check it, with the path, how it should be, and whether the video has sound.
+3. The Chief sends the findings, each with its time, to the role that makes the file, and the same listener session checks the new version.
+
+```sh
+./orchestra roles set sound_engineer antigravity gemini-4-neon-high --host claude
+```
+
+- Only Gemini models on Antigravity can open these files. Every other provider and model is refused, and so is `--write`.
+- The file is sent to Google.
+- A finding is an impression, and small details can be wrong, such as a count of four clicks where there are three. Have the producing role measure what can be measured before it changes anything.
+- A video without a sound track can only be watched. Asking for its sound ends the turn with an error, so say in the message whether it has sound.
+- In a task plan, list the file in `files`. An earlier task may make it, if the listening task depends on that task.
+
 ### Persistent Role Models & Provider Scope
 
 Choose a role, then pick a provider, model, and effort level. Model catalogs are read live from the installed CLIs. The Claude models are the aliases `fable`, `opus`, `sonnet`, and `haiku`, which always stand for the newest version. The list and the table of roles say which one that is, for example `opus` (Opus 5.6):
 
 | Provider | CLI | Supported Roles | Notes |
 | --- | --- | --- | --- |
-| **Codex CLI** (`codex`) | `codex exec` | All roles | Supports read-only and workspace-write tasks plus effort selection |
-| **Antigravity CLI** (`agy`) | `agy -p` | All roles | Read-only tasks use isolated plan mode. Explicit write tasks use auto mode inside the workspace sandbox. |
+| **Codex CLI** (`codex`) | `codex exec` | All except `sound_engineer` and `video_engineer` | Supports read-only and workspace-write tasks plus effort selection |
+| **Antigravity CLI** (`agy`) | `agy -p` | All roles; `sound_engineer` and `video_engineer` only with a Gemini model | Read-only tasks use isolated plan mode. Explicit write tasks use auto mode inside the workspace sandbox. |
 | **OpenCode CLI** (`opencode`) | `opencode run --standalone` | `execution` only | Lists models from `opencode models` with no effort prompt. Write tasks use `--auto`; other tasks run under an agent that can only read. |
-| **Claude Code** (`claude`) | `claude -p` | All except `image_generation` and `computer_use` | Runs in restricted mode without your hooks, plugins, and MCP servers. Read-only tasks can only read and search the project. Write tasks run commands in Claude Code's sandbox: no network, no writes outside the project or to `.git`. Only `research` may open web pages. |
+| **Claude Code** (`claude`) | `claude -p` | All except `image_generation`, `computer_use`, `sound_engineer`, and `video_engineer` | Runs in restricted mode without your hooks, plugins, and MCP servers. Read-only tasks can only read and search the project. Write tasks run commands in Claude Code's sandbox: no network, no writes outside the project or to `.git`. Only `research` may open web pages. |
 
 Agents on Codex and Claude Code run with the usage statistics of these tools turned off, because both send them after the answer and make it wait up to 2 seconds. Your own chats keep their setting.
 
@@ -164,9 +182,9 @@ Selecting **Kaydet** (Save) persists your role assignments to Codex user setting
 
 **Chief** (`chief`) and **Computer Use** are optional roles. The Chief runs on **Codex**, **Antigravity** (including Gemini models), or **Claude Code**, Computer Use on Codex or Antigravity.
 
-Claude cannot take two roles. It has no tool that generates images. It can control a computer, but [only in an interactive chat](https://code.claude.com/docs/en/computer-use), while Orchestra starts its agents in the background with `claude -p`. For such work on macOS, turn on `computer-use` under `/mcp` in your own Claude Code chat instead of assigning the role.
+Claude cannot take four roles. It cannot open sound or video. It has no tool that generates images. It can control a computer, but [only in an interactive chat](https://code.claude.com/docs/en/computer-use), while Orchestra starts its agents in the background with `claude -p`. For such work on macOS, turn on `computer-use` under `/mcp` in your own Claude Code chat instead of assigning the role.
 
-Antigravity supports all eight roles. Execution tasks can use it for workspace edits when the plan explicitly sets `"write": true`. Those tasks run in Antigravity `auto` mode with the terminal sandbox enabled: workspace edits are allowed and safe commands run in the sandbox; operations outside that policy can still require approval. Tasks without `write: true` remain read-only, use plan mode, and receive only the files listed in `files`, staged in a temporary directory. They cannot run commands or read your home folder. A write task cannot also use `files`. Image generation through `orchestra run` needs a task with `"write": true`, because plan mode only describes the image.
+Antigravity supports all ten roles. Execution tasks can use it for workspace edits when the plan explicitly sets `"write": true`. Those tasks run in Antigravity `auto` mode with the terminal sandbox enabled: workspace edits are allowed and safe commands run in the sandbox; operations outside that policy can still require approval. Tasks without `write: true` remain read-only, use plan mode, and receive only the files listed in `files`, staged in a temporary directory. They cannot run commands or read your home folder. A write task cannot also use `files`. Image generation through `orchestra run` needs a task with `"write": true`, because plan mode only describes the image.
 
 - User instructions and permissions take precedence over Chief decisions.
 - Computer Use requires access to an interactive UI tool. Work on the same screen runs sequentially, and the agent verifies the result in the interface.
@@ -264,7 +282,7 @@ A model takes part in a role when it did every hard task of the role at least tw
 | **Ekonomik** | the lowest estimated API price of input and output |
 | **Optimize** | the best score within each provider (60% correct answers, 20% time, 20% output tokens), then the fastest of these models |
 
-The last three only consider models that are at most 7 points behind the best one, because a smaller gap says little about a model. Nothing here measures `research`, `image_generation`, and `computer_use`, so Optimize keeps what it had for them. `--matrix` and `--results` can be repeated when the answers are in several files. Without `--rates`, **Ekonomik** stays empty. The file holds the prices per million tokens in USD:
+The last three only consider models that are at most 7 points behind the best one, because a smaller gap says little about a model. Nothing here measures `research`, `image_generation`, `computer_use`, `sound_engineer`, and `video_engineer`, so Optimize keeps what it had for them. `--matrix` and `--results` can be repeated when the answers are in several files. Without `--rates`, **Ekonomik** stays empty. The file holds the prices per million tokens in USD:
 
 ```json
 {"currency": "USD", "models": {"claude:opus": {"input_usd_per_1m": 4, "output_usd_per_1m": 20}}}
@@ -292,7 +310,7 @@ The same answers give these [sets](#sets-from-the-hard-tasks):
 | `debugging` | `opus` `low` | `gemini-4-carbon-low` | `sonnet` `medium` | `gemini-4-carbon-low` |
 | `testing` | `gemini-4-neon-medium` | `gpt-6.3-astra` `medium` | `sonnet` `medium` | `sonnet` `medium` |
 
-- The benchmark has no tasks for `research`, `image_generation`, and `computer_use`.
+- The benchmark has no tasks for `research`, `image_generation`, `computer_use`, `sound_engineer`, and `video_engineer`.
 - `chief` and `reasoning` hardly tell the strongest models apart: several solved every task each time, so their time decides.
 - `opus` `low` was as good as `opus` `medium` in both roles and a little faster.
 - **Cheaper** is the model with the lowest estimated API price among those at most 7 points behind the best one.
@@ -302,7 +320,7 @@ The same answers give these [sets](#sets-from-the-hard-tasks):
 
 ## Bidirectional Orchestra from Antigravity (`agy`)
 
-Antigravity sessions keep an independent Orchestra profile separate from Codex. Typing `/orchestra` in Antigravity (`agy`) displays the live 8-role assignments Markdown table and status directly in chat so roles can be viewed and updated conversationally without Codex's TUI panel. After `./orchestra hook install --host antigravity`, a chat that runs the Chief's model is the Chief; select that model with `/model` before you activate the roles. A chat on any other model passes your messages on to the Chief's own session.
+Antigravity sessions keep an independent Orchestra profile separate from Codex. Typing `/orchestra` in Antigravity (`agy`) displays the live 10-role assignments Markdown table and status directly in chat so roles can be viewed and updated conversationally without Codex's TUI panel. After `./orchestra hook install --host antigravity`, a chat that runs the Chief's model is the Chief; select that model with `/model` before you activate the roles. A chat on any other model passes your messages on to the Chief's own session.
 
 To use `/orchestra` in Antigravity and the delegation skills in both tools, symlink the bundled skills into `~/.agents/skills`:
 
@@ -339,7 +357,7 @@ mkdir -p "$HOME/.claude/skills"
 ln -s "$(pwd -P)/.agents/skills/orchestra" "$HOME/.claude/skills/orchestra"
 ```
 
-- Orchestra stays off until you assign roles. Type `/orchestra` in a chat to see the table of the eight roles, and assign, pause, or clear them in your own words. Its profile (`~/.orchestra/claude-orchestra.json`) is independent of Codex and Antigravity.
+- Orchestra stays off until you assign roles. Type `/orchestra` in a chat to see the table of the ten roles, and assign, pause, or clear them in your own words. Its profile (`~/.orchestra/claude-orchestra.json`) is independent of Codex and Antigravity.
 - The same works from the terminal: `./orchestra roles --host claude set chief claude opus --effort high`.
 - The hook adds the Chief's instructions to a chat once, and again after the roles change or a long chat was summed up. You do not see them. A chat that runs the Chief's model, or any chat while no Chief is assigned, is the Chief. Every other chat passes your messages on. To lead a chat with another model, select it with `/model` before you activate the roles.
 - Claude Code asks for your approval the first time it runs `orchestra agent` or `orchestra chief`. You can allow the command permanently in that dialog. In auto mode it can refuse an agent with `--write` instead; see [When an Agent Is Blocked](#when-an-agent-is-blocked).
@@ -428,8 +446,8 @@ The commands used to be `orkestra` and `codex-orchestra`, and the data was in `~
 - `depends_on`: list of task IDs that must finish first. Dependency outputs are injected as context into downstream prompts, even across different providers.
 - `effort`: optional reasoning effort supported by the selected provider and model (not supported for `opencode`; optional for Antigravity models whose display name already pins an effort).
 - `write`: set `true` for tasks that edit workspace files (supported by all providers; write tasks run exclusively without concurrent siblings). Antigravity writes run in `auto` mode with `--sandbox` from the workspace. Its user and sandbox permission rules still apply.
-- `files`: Antigravity-only list of workspace-relative files copied into an isolated temporary directory for read-only review. Do not use it with `write: true`.
-- `role`: optional task role tag (`reasoning`, `execution`, `debugging`, `testing`, `research`, `image_generation`, `computer_use`). Tasks using `opencode` with a `role` must use `execution`, and `claude` cannot take `image_generation` or `computer_use`. The supervisor is configured separately in the plan's top-level `chief` field.
+- `files`: Antigravity-only list of workspace-relative files copied into an isolated temporary directory for read-only review. Do not use it with `write: true`. The files must exist, except that a `sound_engineer` or `video_engineer` task may list a file that a write task before it makes.
+- `role`: optional task role tag (`reasoning`, `execution`, `debugging`, `testing`, `research`, `image_generation`, `computer_use`, `sound_engineer`, `video_engineer`). Tasks using `opencode` with a `role` must use `execution`, and `claude` cannot take `image_generation` or `computer_use`. `sound_engineer` and `video_engineer` need `antigravity` with a Gemini model and at least one entry in `files`, and cannot have `write: true`. The supervisor is configured separately in the plan's top-level `chief` field.
 
 A `computer_use` task can use Codex or Antigravity: Codex requires a successful call to the `cua_repl` MCP `js` tool and a verified `UI_OK` result, while Antigravity requires a `UI_OK` result verified in an interactive UI tool.
 

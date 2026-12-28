@@ -5,7 +5,7 @@ description: Use when the user explicitly selects Orchestra to assign providers,
 
 # Orchestra
 
-Work with the models that the user has assigned to roles across **Codex**, **Antigravity (`agy`)**, **Claude Code (`claude`)**, and **OpenCode (`opencode`)**. The Chief is the model the user talks to; the other seven roles are its subagents. Keep the original request and its scope. For a standalone assignment request, report the assignments and stop. This skill never creates or previews a plan or launches the Orchestra plan runner.
+Work with the models that the user has assigned to roles across **Codex**, **Antigravity (`agy`)**, **Claude Code (`claude`)**, and **OpenCode (`opencode`)**. The Chief is the model the user talks to; the other nine roles are its subagents. Keep the original request and its scope. For a standalone assignment request, report the assignments and stop. This skill never creates or previews a plan or launches the Orchestra plan runner.
 
 | Role | Work |
 | --- | --- |
@@ -17,6 +17,8 @@ Work with the models that the user has assigned to roles across **Codex**, **Ant
 | `research` | Finding, checking, and synthesizing sources |
 | `image_generation` | Creating or editing images with an image-generation tool |
 | `computer_use` | Optional role for work in an interactive interface (Codex or Antigravity) |
+| `sound_engineer` | Listens to sound that another role has made and reports findings with their times (a Gemini model on Antigravity) |
+| `video_engineer` | Watches video that another role has made and reports findings with their times (a Gemini model on Antigravity) |
 
 ## Chief and Subagents
 
@@ -46,6 +48,10 @@ When the user asks what the roles have used or how much quota is left, or writes
 
 Use `computer_use` only when the selected provider session (Codex or Antigravity) has an interactive UI tool. Sequence all work on the same screen and verify the outcome in the interface before reporting completion. Codex CLI plans require a successful call to the `cua_repl` MCP `js` tool and a verified result; Antigravity CLI plans require a verified `UI_OK` result from an interactive UI tool.
 
+## Sound and Video
+
+`sound_engineer` and `video_engineer` produce nothing. Codex and Claude Code cannot listen to audio, so after a role has made sound or video, send the file's path, how it should be, and whether the video has sound, without `--write`. Give each finding with its time to the role that makes the file, then have the same session check the new version. A finding is an impression and its small details can be wrong, so have the producing role measure what can be measured, such as a count of clicks, a level, or a duration, before it changes anything. Only Gemini models on Antigravity take these roles, and the file goes to Google.
+
 ## Independent Profiles
 
 Codex, Antigravity, and Claude Code keep **independent** Orchestra profiles, so normal sessions on one tool are never coupled to another:
@@ -54,7 +60,7 @@ Codex, Antigravity, and Claude Code keep **independent** Orchestra profiles, so 
 - **In Antigravity (`agy`):** Orchestra is **off by default**. Manage its profile with the checkout's `orchestra roles` CLI (`show`, `set`, `unset`, `pause`, `resume`, `clear`), resolved from this skill's real path. The hook that `orchestra hook install` registers puts the Chief in charge from the next message on. The chat itself is the Chief only while it runs the Chief's model, which the user selects with `/model` before activating the roles.
 - **In Claude Code:** Orchestra is **off by default** too. Its profile is `~/.orchestra/claude-orchestra.json`. Use the same `orchestra roles` commands with `--host claude`; `orchestra hook install --host claude` registers the hook. As in Antigravity, the chat is the Chief only while it runs the Chief's model or no Chief is assigned.
 
-OpenCode is restricted to `execution` and does not accept an effort. Claude takes every role except `image_generation` and `computer_use`.
+OpenCode is restricted to `execution` and does not accept an effort. Claude takes every role except `image_generation`, `computer_use`, `sound_engineer`, and `video_engineer`. Codex takes every role except `sound_engineer` and `video_engineer`, and on Antigravity these two take only Gemini models.
 
 ## Auto-Disable on `/model` (Every Tool)
 
@@ -76,9 +82,9 @@ When `/orchestra` opens in Antigravity (`agy`) or Claude Code:
 
 These tools do not have Codex's native TUI panel, so `/orchestra` is managed directly in chat using a live Markdown table of the tool's own profile, resolved through the checkout's `orchestra roles` CLI. In Claude Code add `--host claude` to every `orchestra roles` command below, in Antigravity `--host antigravity`.
 
-- **Without a work request or new assignments (bare `/orchestra`):** Always run `orchestra roles show` (or `orchestra roles show --json`) and **immediately display the live 8-role Markdown table** (numbered 1–8: `chief`, `reasoning`, `execution`, `debugging`, `testing`, `research`, `image_generation`, `computer_use`, showing status, provider, model, effort, and `Atanmadı` for unassigned roles) directly in chat. Beside a Claude alias keep the version that the command names, such as `opus` (Opus 5.6). Then concisely offer next actions in chat:
+- **Without a work request or new assignments (bare `/orchestra`):** Always run `orchestra roles show` (or `orchestra roles show --json`) and **immediately display the live 10-role Markdown table** (numbered 1–10: `chief`, `reasoning`, `execution`, `debugging`, `testing`, `research`, `image_generation`, `computer_use`, `sound_engineer`, `video_engineer`, showing status, provider, model, effort, and `Atanmadı` for unassigned roles) directly in chat. Beside a Claude alias keep the version that the command names, such as `opus` (Opus 5.6). Then concisely offer next actions in chat:
   - If saved roles exist and are paused, ask whether to resume (`orchestra roles resume`), update, or clear them.
   - Otherwise invite the user to assign, change, or clear any role directly in chat (or ask to list available models via `orchestra models codex`, `orchestra models antigravity`, `orchestra models opencode`, or `orchestra models claude`).
-- **With new role assignments or profile actions** (setting, unsetting, pausing, resuming, or clearing roles): apply them via `orchestra roles set/unset/pause/resume/clear ...`, display the updated 8-role Markdown table and status directly in chat, and stop unless a work request is also included.
+- **With new role assignments or profile actions** (setting, unsetting, pausing, resuming, or clearing roles): apply them via `orchestra roles set/unset/pause/resume/clear ...`, display the updated 10-role Markdown table and status directly in chat, and stop unless a work request is also included.
 - If the command notes that the hook is missing, offer to run `orchestra hook install` for this tool, because the roles have no effect in the chat without it.
 - If sandbox restrictions block reading or writing the profile in `~/.orchestra` (`Operation not permitted`), re-run that single `orchestra roles ...` command outside the sandbox so the user's live profile is shown or updated accurately.

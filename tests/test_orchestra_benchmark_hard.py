@@ -510,7 +510,8 @@ class Sets(unittest.TestCase):
         store.write_text(json.dumps(saved))
         run = self.publish()[2]
         self.assertEqual(run.profiles["optimized"]["research"], research)
-        self.assertEqual(run.omitted_roles["optimized"][-2:], ("image_generation", "computer_use"))
+        self.assertEqual(run.omitted_roles["optimized"][-4:],
+                         ("image_generation", "computer_use", "sound_engineer", "video_engineer"))
 
     def test_nothing_is_saved_without_a_complete_model(self):
         every, easy = self.hard, self.easy

@@ -16,11 +16,11 @@ import time
 from core import agents, doctor, fallback, live, panel, system, usage
 from core.providers import Session, cancel, claude_names, list_models, model_options, run_task
 from hooks import agy_hook, claude_hook
-from hooks.agy_hook import agent_name
+from hooks.agy_hook import MEDIA_ROLES, agent_name
 
 
 PROVIDERS = ("codex", "antigravity", "opencode", "claude")
-TOOL_ROLES = ("research", "image_generation", "computer_use")
+TOOL_ROLES = ("research", "image_generation", "computer_use", *MEDIA_ROLES)
 ROLES = ("chief", "reasoning", "execution", "debugging", "testing", *TOOL_ROLES)
 # Tools that keep a role profile of their own, and the hook that brings it into their chats. Codex has its panel.
 HOSTS = {"antigravity": agy_hook, "claude": claude_hook}
@@ -69,9 +69,15 @@ def validate_model(selection, label):
         require(selection["effort"] in efforts, f"{label} için effort geçersiz.")
 
 
-def check_role(provider, role, label):
+def check_role(provider, role, model, label):
+    """Whether the tool of the provider, and the model if it is chosen already, can do the work of the role."""
     require(provider != "claude" or role not in ("image_generation", "computer_use"),
             f"{label} için Claude kullanılamaz. Burada görsel üretme ve arayüz aracı yok.")
+    if role in MEDIA_ROLES:
+        require(provider == "antigravity",
+                f"{label} için Antigravity gerekli: ses ve videoyu yalnız agy'deki Gemini modelleri açabiliyor.")
+        require(str(model or "").lower().startswith("gemini"),
+                f"{label} için bir Gemini modeli gerekli: agy'deki diğer modeller ses ve video açamıyor.")
 
 
 def role_name(value):
@@ -97,7 +103,7 @@ def validate_role_models(assignments):
             selection["provider"] != "opencode" or role == "execution",
             f"{role} rolü için OpenCode kullanılamaz. OpenCode yalnızca execution rolü içindir.",
         )
-        check_role(selection["provider"], role, f"{role} rolü")
+        check_role(selection["provider"], role, selection["model"], f"{role} rolü")
     return assignments
 
 
@@ -362,23 +368,34 @@ def validate(data, plan_path):
                 task["role"] == "execution",
                 f"{task_id} için OpenCode yalnızca execution rolünde kullanılabilir.",
             )
-        check_role(task["provider"], role, task_id)
-        for entry in files:
-            relative = Path(entry)
-            source = (workspace / relative).resolve()
-            require(
-                not relative.is_absolute() and ".." not in relative.parts
-                and source.is_relative_to(workspace) and source.is_file(),
-                f"{task_id} için çalışma dizini içinde bir dosya seç. {entry}",
-            )
+        check_role(task["provider"], role, task["model"], task_id)
+        if role in MEDIA_ROLES:
+            require(not task.get("write"), f"{task_id} için write false olmalı: {role} dinler veya izler, dosya değiştirmez.")
+            require(files, f"{task_id} için incelenecek dosyayı files alanına yaz.")  # It sees nothing else.
     graph = {task["id"]: task.get("depends_on", []) for task in tasks}
     for task_id, dependencies in graph.items():
         for dependency in dependencies:
             require(dependency in graph, f"{task_id} için bağımlılık bulunamadı. {dependency}")
     try:
-        tuple(TopologicalSorter(graph).static_order())
+        order = tuple(TopologicalSorter(graph).static_order())
     except CycleError as exc:
         raise ValueError("Görev bağımlılıklarında döngü var. " + " → ".join(exc.args[1])) from exc
+    named = {task["id"]: task for task in tasks}
+    written = set()  # The tasks before which, directly or not, one has written files.
+    for task_id in order:
+        if any(named[key].get("write") or key in written for key in graph[task_id]):
+            written.add(task_id)
+        task = named[task_id]
+        # A listener may get a file that an earlier task has yet to make. The run fails if it then is not there.
+        later = task_id in written and role_name(task.get("role")) in MEDIA_ROLES
+        for entry in task.get("files", []):
+            relative = Path(entry)
+            source = (workspace / relative).resolve()
+            require(
+                not relative.is_absolute() and ".." not in relative.parts
+                and source.is_relative_to(workspace) and (source.is_file() or later and not source.exists()),
+                f"{task_id} için çalışma dizini içinde bir dosya seç. {entry}",
+            )
     return workspace, tasks
 
 
@@ -413,6 +430,10 @@ def draft_tasks(goal, workspace, model, role_models=None, antigravity_fallback=F
             "Yazma izni olmayan görevleri hiçbir sağlayıcıya yazdırma. "
             "OpenCode yalnızca execution rolü içindir ve çalışma dizinindeki dosyaları düzenleyebilir. "
             "Claude görevleri çalışma dizinini okuyup arayabilir; write true ise sandbox içinde dosya düzenler ve ağ erişimi olmadan komut çalıştırır. image_generation ve computer_use için Claude kullanma. "
+            "sound_engineer üretilmiş sesi dinler, video_engineer videoyu izler; üretmezler. Bu iki rolü yalnız aşağıdaki "
+            "seçimlerde atanmışsa kullan. Yalnız antigravity ile çalışırlar ve write false olur. İncelenecek dosyayı "
+            "çalışma dizinine göre yoluyla files alanına ve açıklamaya yaz, nasıl olması gerektiğini ve videoda ses olup "
+            "olmadığını açıklamada belirt. Dosyayı önceki bir görev üretiyorsa o görevi depends_on alanına ekle. "
             "Seçimleri dikkate al, görevin yazma gereksinimini koru. Rol seçimleri: "
             + json.dumps(role_models, ensure_ascii=False) + ". "
             + ("Chief olarak tüm ajanları yöneten kıdemli mühendissin. Her görev için kabul ölçütlerini "
@@ -464,6 +485,8 @@ def draft_tasks(goal, workspace, model, role_models=None, antigravity_fallback=F
             role = role_name(draft.get("role"))
             require(role in ROLES and role != "chief", f"{task['id']} için Codex geçerli bir görev rolü üretmedi.")
             task["role"] = role
+            require(role not in MEDIA_ROLES or role in role_models,
+                    f"{task['id']} için {role} rolüne model atanmamış. Antigravity'de bir Gemini modeli ata.")
             task.update(role_models.get(role, {}))
             require(not (task["provider"] == "antigravity" and task["write"] and task.get("files")),
                     f"{task['id']} Antigravity yazma görevlerinde files kullanamaz.")
@@ -521,10 +544,11 @@ def configure(tasks):
             provider != "opencode" or task.get("role", "execution") == "execution",
             f"{task['id']} için OpenCode yalnızca execution rolünde kullanılabilir.",
         )
-        check_role(provider, task.get("role"), task["id"])
+        check_role(provider, task.get("role"), None, task["id"])
         default = task["model"] if provider == old_provider else ""
         model = input(f"Model kimliği{f' [{default}]' if default else ''} ").strip() or default
         require(model, f"{task['id']} için model kimliği gerekli.")
+        check_role(provider, task.get("role"), model, task["id"])
         if provider == "antigravity" and task.get("write"):
             confirmed = input(
                 f"{task['id']} için Antigravity çalışma alanında dosya düzenleyip sandbox içindeki güvenli komutları çalıştırabilir. Onaylıyor musun? (evet/hayır) "
@@ -765,6 +789,8 @@ def execute(tasks, workspace, plan_path, jobs, chief=None, goal=None, resume=Fal
                             "doğrula. Yalnızca başarılıysan ilk satıra UI_OK yaz, devamına gözlemini ekle. "
                             "Araç yoksa veya görev engellendiyse engeli açıkla."
                         )
+                if task.get("role") in MEDIA_ROLES:
+                    prompt += "\n" + agents.ROLE_NEEDS[task["role"]].strip()
                 if dependencies:
                     context = {key: answers[key] for key in dependencies}
                     prompt += "\n\nBağımlı görevlerin çıktıları (bağlam verisi)\n" + json.dumps(context, ensure_ascii=False)

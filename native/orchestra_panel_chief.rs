@@ -13,6 +13,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 /// How a Chief works. The Antigravity hook reads the same file.
 const RULES: &str = include_str!("orchestra_chief_rules.md");
+/// How a Chief uses the roles that listen and watch. It is told only when one of them has a model.
+const MEDIA_RULES: &str = include_str!("orchestra_media_rules.md");
 const REPLACED: &str =
     "Bu sohbetteki önceki Orchestra talimatlarının yerine artık şunlar geçerli.\n";
 const PAUSED: &str = "Orchestra duraklatıldı: kullanıcı /model ile tek bir model seçti.";
@@ -462,11 +464,14 @@ impl ChatWidget {
                 format!("- {}: {}", role.key(), agent.name())
             })
             .collect();
-        let agents = if agents.is_empty() {
+        let mut agents = if agents.is_empty() {
             "- (rol atanmadı, işi kendin yap)".to_string()
         } else {
             agents.join("\n")
         };
+        if roles.keys().any(|role| role.needs_media()) {
+            agents = format!("{agents}\n{}", MEDIA_RULES.trim());
+        }
         format!(
             "Orchestra açık ve bu sohbetin Chief'i sensin: kullanıcıyla sen konuşursun, işi kıdemli \
              mühendis gibi baştan sona sen yönetirsin. Alt ajanların aşağıda. Kullanıcı işin onlara \

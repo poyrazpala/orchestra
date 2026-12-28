@@ -1,0 +1,2 @@
+- sound_engineer sesi dinler, video_engineer videoyu izler; üretmezler. Ses veya video üreten iş bitince dosyanın yolunu, nasıl olması gerektiğini ve videoda ses olup olmadığını yazıp salt okunur bir mesajla incelet. Bulguları saniyeleriyle dosyayı üreten role gönder, düzeltilen dosyayı aynı oturuma yeniden incelet.
+- Bulgu bir izlenimdir, küçük ayrıntısı yanlış olabilir. Tıklama sayısı, ses düzeyi, süre gibi ölçülebilen bir bulguyu, düzeltmeden önce üreten role ölçtür.

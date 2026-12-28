@@ -75,7 +75,7 @@ class PackageLayout(unittest.TestCase):
         profile = subprocess.run([sys.executable, ROOT / "orchestra", "roles", "show"], capture_output=True, text=True).stdout
         roles = re.findall(r"^\| \d+ \| `(\w+)`", profile, re.M)
         self.assertEqual(roles[0], "chief")
-        self.assertEqual(len(roles), 8)
+        self.assertEqual(len(roles), 10)
         skill = (ROOT / ".agents/skills/orchestra/SKILL.md").read_text(encoding="utf-8")
         self.assertEqual(re.findall(r"^\| `(\w+)`", skill, re.M), roles)
         panel = (ROOT / "native/orchestra_panel.rs").read_text(encoding="utf-8")

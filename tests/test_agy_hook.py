@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from hooks import agy_hook
 
@@ -406,6 +407,26 @@ class Registration(HookCase):
         self.assertEqual(self.orchestra("hook", "install").returncode, 0)
         after = self.orchestra("roles", "show")
         self.assertEqual((after.stderr, after.stdout), ("", before.stdout))
+
+
+class Listeners(HookCase):
+    def test_their_rules_reach_the_chief_only_when_one_has_a_model(self):
+        rules = agy_hook.media_rules()
+        self.assertIn("sound_engineer sesi dinler", rules)
+        self.activate()
+        step, = self.call(message("Go"))["injectSteps"]
+        self.assertNotIn(rules, step["systemMessage"]["systemMessage"])
+        for role in ("sound_engineer", "video_engineer"):
+            with self.subTest(role=role):
+                self.assertEqual(self.orchestra("roles", "set", role, "antigravity", "gemini-a").returncode, 0)
+                step, = self.call(message("Go"))["injectSteps"]
+                self.assertIn(rules, step["systemMessage"]["systemMessage"])
+                self.orchestra("roles", "unset", role)
+
+    def test_a_missing_rules_file_does_not_break_the_roster(self):
+        roles = {"sound_engineer": {"provider": "antigravity", "model": "gemini-a"}}
+        with patch.object(agy_hook, "ROOT", self.home):
+            self.assertEqual(agy_hook.roster(roles), "- sound_engineer: antigravity gemini-a")
 
 
 if __name__ == "__main__":

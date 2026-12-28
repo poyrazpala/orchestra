@@ -74,6 +74,10 @@ pub(crate) enum Role {
     ImageGeneration,
     #[serde(rename = "computer_use")]
     ComputerUse,
+    #[serde(rename = "sound_engineer")]
+    SoundEngineer,
+    #[serde(rename = "video_engineer")]
+    VideoEngineer,
 }
 
 impl Role {
@@ -87,7 +91,20 @@ impl Role {
             Self::Testing => "Testing",
             Self::Research => "Research",
             Self::ImageGeneration => "Image Generation",
+            Self::SoundEngineer => "Sound Engineer",
+            Self::VideoEngineer => "Video Engineer",
         }
+    }
+
+    /// Does the role listen to or watch files? Only Gemini models on Antigravity can.
+    fn needs_media(self) -> bool {
+        matches!(self, Self::SoundEngineer | Self::VideoEngineer)
+    }
+
+    /// Why this role cannot use a model of a tool that it may use. `orchestra` has the same rule.
+    fn refuses_model(self, model: &str) -> Option<&'static str> {
+        (self.needs_media() && !model.to_lowercase().starts_with("gemini"))
+            .then_some("Ses ve videoyu yalnız Gemini modelleri açabiliyor.")
     }
 
     /// The name in the saved files and in commands.
@@ -129,6 +146,9 @@ impl Provider {
         match self {
             Self::OpenCode if role != Role::Execution => {
                 Some("OpenCode CLI yalnızca Execution rolü için kullanılır.")
+            }
+            Self::Codex | Self::Claude if role.needs_media() => {
+                Some("Ses ve videoyu yalnız Antigravity'deki Gemini modelleri açabiliyor.")
             }
             Self::Claude if matches!(role, Role::ImageGeneration | Role::ComputerUse) => {
                 Some("Claude Code bu rolün aracını sunmaz.")
@@ -433,6 +453,8 @@ impl ChatWidget {
             Role::Research,
             Role::ImageGeneration,
             Role::ComputerUse,
+            Role::SoundEngineer,
+            Role::VideoEngineer,
         ] {
             let description = draft
                 .roles
@@ -513,7 +535,9 @@ impl ChatWidget {
                 } else {
                     E::Efforts(draft.clone(), role, provider, models.clone(), idx)
                 };
-                event_row(&model.model, model.name.clone(), event)
+                let mut item = event_row(&model.model, model.name.clone(), event);
+                item.disabled_reason = role.refuses_model(&model.model).map(Into::into);
+                item
             })
             .collect();
         picker(

@@ -35,7 +35,7 @@ fn submitted_texts(operations: &mut tokio::sync::mpsc::UnboundedReceiver<Op>) ->
         .collect()
 }
 
-const ROLES: [&str; 8] = [
+const ROLES: [&str; 10] = [
     "Chief",
     "Reasoning",
     "Execution",
@@ -44,6 +44,8 @@ const ROLES: [&str; 8] = [
     "Research",
     "Image Generation",
     "Computer Use",
+    "Sound Engineer",
+    "Video Engineer",
 ];
 
 fn panel_is_open(chat: &ChatWidget) -> bool {
@@ -57,8 +59,34 @@ fn press_down(chat: &mut ChatWidget, times: usize) {
     }
 }
 
-/// Item positions on the role screen: eight roles, then Kaydet.
+/// Item positions on the role screen: ten roles, then Kaydet.
 const SAVE_DOWNS: usize = ROLES.len();
+
+fn assert_selected(chat: &ChatWidget, row: &str) {
+    let popup = render_bottom_popup(chat, /*width*/ 100);
+    assert!(
+        popup.lines().any(|line| {
+            line.trim_start()
+                .strip_prefix('›')
+                .is_some_and(|line| line.trim_start().starts_with(row))
+        }),
+        "{popup}"
+    );
+}
+
+/// Kaydet is below the rows that a number key reaches, so it is chosen with the arrows.
+fn choose_save(chat: &mut ChatWidget) {
+    press_down(chat, SAVE_DOWNS);
+    chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
+}
+
+fn press_save(
+    chat: &mut ChatWidget,
+    events: &mut tokio::sync::mpsc::UnboundedReceiver<AppEvent>,
+) -> OrchestraPanelEvent {
+    choose_save(chat);
+    orchestra_events(events).pop().expect("save event")
+}
 
 /// Type a command in the composer and press Enter once like a user.
 fn submit_composer_command(chat: &mut ChatWidget, text: &str) {
@@ -104,9 +132,11 @@ async fn arrow_keys_move_between_roles_and_save_only() {
     press_down(&mut chat, 7);
     let popup = render_bottom_popup(&chat, 100);
     assert!(popup.contains("› 8. Computer Use"), "{popup}");
-    press_down(&mut chat, 1);
-    let popup = render_bottom_popup(&chat, 100);
-    assert!(popup.contains("› 9. Kaydet"), "{popup}");
+    // Codex numbers only the rows that a number key reaches.
+    for row in ["9. Sound Engineer", "Video Engineer", "Kaydet"] {
+        press_down(&mut chat, 1);
+        assert_selected(&chat, row);
+    }
 }
 
 #[tokio::test]
@@ -252,12 +282,12 @@ async fn report_names_show_their_output_instead_of_the_panel() {
 async fn role_selection_persists_effort_until_changed_or_cleared() {
     use crate::chatwidget::orchestra_panel::{CatalogModel, OrchestraPanelEvent as E, Provider};
     let (mut chat, mut events, mut operations) = chat_with_thread().await;
-    let mut press = |chat: &mut ChatWidget, key| {
-        chat.handle_key_event(KeyEvent::from(KeyCode::Char(key)));
+    let mut press = |chat: &mut ChatWidget, key: KeyCode| {
+        chat.handle_key_event(KeyEvent::from(key));
         orchestra_events(&mut events).pop().expect("picker event")
     };
     chat.open_orchestra_panel(None);
-    let E::Providers(draft, role) = press(&mut chat, '2') else {
+    let E::Providers(draft, role) = press(&mut chat, KeyCode::Char('2')) else {
         panic!("expected role")
     };
     let models: Vec<CatalogModel> = serde_json::from_str(
@@ -267,10 +297,13 @@ async fn role_selection_persists_effort_until_changed_or_cleared() {
     chat.handle_orchestra_panel_event(E::Models(draft, role, Provider::Codex, models.into()));
     let popup = render_bottom_popup(&chat, 100);
     assert!(popup.contains("Example 5.6"), "{popup}");
-    for key in ['1', '3', '9'] {
-        let next = press(&mut chat, key);
+    for key in ['1', '3'] {
+        let next = press(&mut chat, KeyCode::Char(key));
         chat.handle_orchestra_panel_event(next);
     }
+    press_down(&mut chat, SAVE_DOWNS);
+    let save = press(&mut chat, KeyCode::Enter);
+    chat.handle_orchestra_panel_event(save);
     assert_eq!(
         chat.orchestra_roles_json().as_deref(),
         Some(r#"{"reasoning":{"provider":"codex","model":"example","effort":"high"}}"#)
@@ -278,10 +311,13 @@ async fn role_selection_persists_effort_until_changed_or_cleared() {
     chat.open_orchestra_panel(None);
     assert!(render_bottom_popup(&chat, 100).contains("example"));
     // A row that cannot be chosen has no number, so the assignment is removed with 4.
-    for key in ['2', '4', '9'] {
-        let next = press(&mut chat, key);
+    for key in ['2', '4'] {
+        let next = press(&mut chat, KeyCode::Char(key));
         chat.handle_orchestra_panel_event(next);
     }
+    press_down(&mut chat, SAVE_DOWNS);
+    let save = press(&mut chat, KeyCode::Enter);
+    chat.handle_orchestra_panel_event(save);
     assert_eq!(chat.orchestra_roles_json(), None);
     assert!(submitted_texts(&mut operations).is_empty());
 }
@@ -526,7 +562,7 @@ async fn opencode_is_enabled_only_for_execution_and_assigns_without_effort_step(
         "{role_popup}"
     );
 
-    let save = press(&mut chat, '9');
+    let save = press_save(&mut chat, &mut events);
     chat.handle_orchestra_panel_event(save);
     assert_eq!(
         chat.orchestra_roles_json().as_deref(),
@@ -664,6 +700,70 @@ async fn chief_and_computer_use_run_only_on_tools_that_can_do_them() {
             ("claude", role == "chief"),
         ] {
             let json = format!(r#"{{"{role}":{{"provider":"{provider}","model":"m"}}}}"#);
+            std::fs::write(&profile, &json).unwrap();
+            assert_eq!(chat.orchestra_roles_json(), accepted.then_some(json));
+        }
+    }
+}
+
+#[tokio::test]
+async fn sound_and_video_roles_offer_only_gemini_models_on_antigravity() {
+    use crate::chatwidget::orchestra_panel::{
+        CatalogModel, OrchestraPanelEvent as E, Provider, Role,
+    };
+    let (mut chat, mut events, _operations) = chat_with_thread().await;
+    let mut press = |chat: &mut ChatWidget, key: KeyCode| {
+        chat.handle_key_event(KeyEvent::from(key));
+        orchestra_events(&mut events).pop().expect("picker event")
+    };
+    // The tenth row has no number key, so both are chosen with the arrows.
+    for (downs, expected_role) in [(8, Role::SoundEngineer), (9, Role::VideoEngineer)] {
+        chat.open_orchestra_panel(None);
+        press_down(&mut chat, downs);
+        let providers_event = press(&mut chat, KeyCode::Enter);
+        chat.handle_orchestra_panel_event(providers_event);
+        let popup = render_bottom_popup(&chat, 100);
+        assert!(popup.contains("yalnız Gemini"), "{popup}");
+        assert!(popup.contains("Ses ve videoyu yalnız"), "{popup}");
+
+        // A row that cannot be chosen has no number, so the only open tool is 1.
+        let load = press(&mut chat, KeyCode::Char('1'));
+        let E::Load(draft, role, Provider::Antigravity) = load else {
+            panic!("expected Antigravity");
+        };
+        assert_eq!(role, expected_role);
+        let models: Vec<CatalogModel> = serde_json::from_str(
+            r#"[{"model":"claude-opus-5-5-low","efforts":[]},{"model":"gemini-4-neon-high","efforts":[]}]"#,
+        )
+        .unwrap();
+        chat.handle_orchestra_panel_event(E::Models(
+            draft,
+            role,
+            Provider::Antigravity,
+            models.into(),
+        ));
+        let popup = render_bottom_popup(&chat, 100);
+        assert!(popup.contains("Ses ve videoyu yalnız Gemini"), "{popup}");
+        let chosen = press(&mut chat, KeyCode::Char('1'));
+        assert!(matches!(chosen, E::Efforts(.., 1)), "{chosen:?}");
+    }
+}
+
+#[tokio::test]
+async fn saved_sound_and_video_roles_follow_the_rules_of_orchestra() {
+    let (chat, _events, _operations) = chat_with_thread().await;
+    let profile = chat.config.codex_home.join("orchestra-role-models.json");
+    for role in ["sound_engineer", "video_engineer"] {
+        for (provider, model, accepted) in [
+            ("antigravity", "gemini-4-neon-high", true),
+            ("antigravity", "claude-opus-5-5-low", false),
+            ("antigravity", "Claude Opus 5.5 (Low)", false),
+            ("antigravity", "5.5", false),
+            ("codex", "m", false),
+            ("opencode", "m", false),
+            ("claude", "opus", false),
+        ] {
+            let json = format!(r#"{{"{role}":{{"provider":"{provider}","model":"{model}"}}}}"#);
             std::fs::write(&profile, &json).unwrap();
             assert_eq!(chat.orchestra_roles_json(), accepted.then_some(json));
         }

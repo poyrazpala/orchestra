@@ -413,6 +413,18 @@ class BenchmarkStoreTests(unittest.TestCase):
             self.assertEqual(loaded.profiles["optimized"]["computer_use"], verified["computer_use"])
             self.assertEqual(bench.refresh_optimized_profile(loaded), loaded)
 
+    def test_record_saved_before_the_listening_roles_still_loads(self):
+        old = self._sample_run().to_dict()
+        listening = ("sound_engineer", "video_engineer")
+        old["omitted_roles"]["optimized"] = [role for role in old["omitted_roles"]["optimized"] if role not in listening]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / bench.DEFAULT_STORE_FILENAME
+            path.write_text(json.dumps(old), encoding="utf-8")
+            loaded = bench.load_benchmark_run(path)
+            self.assertFalse(set(listening) & set(loaded.omitted_roles["optimized"]))
+            refreshed = bench.refresh_optimized_profile(loaded)
+            self.assertEqual(refreshed.omitted_roles["optimized"][-2:], listening)
+
     def test_record_saved_with_the_old_chef_name_loads_as_chief(self):
         run = bench.create_benchmark_run(
             [bench.build_candidate_result(

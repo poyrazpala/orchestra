@@ -74,8 +74,7 @@ fn choose_model(chat: &mut ChatWidget, model: &str) {
 /// Open the panel and save the roles that it shows.
 fn save_in_panel(chat: &mut ChatWidget, events: &mut Events) {
     chat.open_orchestra_panel(None);
-    chat.handle_key_event(KeyEvent::from(KeyCode::Char('9')));
-    let save = orchestra_events(events).pop().expect("save event");
+    let save = press_save(chat, events);
     chat.handle_orchestra_panel_event(save);
 }
 
@@ -127,6 +126,19 @@ async fn a_codex_chief_leads_the_chat_with_its_own_model() {
     assert_eq!(second.hidden, "");
     assert_eq!(second.model, "gpt-6.3-astra");
     assert_eq!(second.effort, Some(ReasoningEffortConfig::Low));
+}
+
+#[tokio::test]
+async fn the_rules_for_listeners_are_told_only_when_one_has_a_model() {
+    let rules = include_str!("../orchestra_media_rules.md").trim();
+    let sound = r#""sound_engineer":{"provider":"antigravity","model":"gemini-4-neon-high"}"#;
+    let video = r#""video_engineer":{"provider":"antigravity","model":"gemini-4-neon-high"}"#;
+    for (roles, told) in [(AGENTS, false), (sound, true), (video, true)] {
+        let (mut chat, _events, mut operations) = chat_with_thread().await;
+        save_roles(&chat, &[CODEX_CHIEF, roles]);
+        let hidden = send(&mut chat, &mut operations, "Başla").hidden;
+        assert_eq!(hidden.contains(rules), told, "{hidden}");
+    }
 }
 
 #[tokio::test]

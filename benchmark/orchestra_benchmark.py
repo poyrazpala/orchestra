@@ -34,7 +34,7 @@ MAX_CANDIDATES_PER_ROLE = 3
 MIN_PASS_COUNT = 2
 LEGACY_PROFILES = ("quality", "token_savings", "economic")
 PROFILE_NAMES = (*LEGACY_PROFILES, "optimized")
-TOOL_ROLES = ("research", "image_generation", "computer_use")
+TOOL_ROLES = ("research", "image_generation", "computer_use", "sound_engineer", "video_engineer")
 OPTIMIZED_ROLES = (*BENCHMARK_ROLES, *TOOL_ROLES)
 
 VALID_EFFORTS_COMMON: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")

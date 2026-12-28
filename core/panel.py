@@ -239,6 +239,7 @@ NEW_FILES = {
     "codex-rs/tui/src/chatwidget/orchestra_panel.rs": NATIVE / "orchestra_panel.rs",
     "codex-rs/tui/src/chatwidget/orchestra_panel_chief.rs": NATIVE / "orchestra_panel_chief.rs",
     "codex-rs/tui/src/chatwidget/orchestra_chief_rules.md": NATIVE / "orchestra_chief_rules.md",
+    "codex-rs/tui/src/chatwidget/orchestra_media_rules.md": NATIVE / "orchestra_media_rules.md",
     "codex-rs/tui/src/chatwidget/orchestra_panel_guides.rs": NATIVE / "orchestra_panel_guides.rs",
     "codex-rs/tui/src/chatwidget/orchestra_panel_sets.rs": NATIVE / "orchestra_panel_sets.rs",
     "codex-rs/tui/src/chatwidget/tests/orchestra_panel_tests.rs": NATIVE / "orchestra_panel_tests.rs",

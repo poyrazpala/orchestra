@@ -14,6 +14,7 @@ import unittest
 from unittest.mock import patch
 
 from core import agents, system
+from hooks import agy_hook
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -67,6 +68,32 @@ class ChatCase(unittest.TestCase):
 
     def prompts(self, role):
         return [call["prompt"] for call in self.calls if call["role"] == role]
+
+
+class Listeners(ChatCase):
+    def test_first_message_says_what_the_role_needs(self):
+        for role, words in (("sound_engineer", "read_file ile aç ve gerçekten dinle"),
+                            ("video_engineer", "önce yalnız frames katmanıyla")):
+            with self.subTest(role=role):
+                agents.send(self.chat, role, AGY, self.workspace, "Listen")
+                agents.send(self.chat, role, AGY, self.workspace, "Again")
+                first, again = self.prompts(role)
+                self.assertIn(agents.ROLE_NEEDS[role], first)
+                self.assertIn(words, first)
+                self.assertNotIn(words, again)
+
+    def test_a_message_that_may_write_is_refused(self):
+        for role in ("sound_engineer", "video_engineer"):
+            with self.subTest(role=role), self.assertRaisesRegex(ValueError, "dosya değiştirmez"):
+                agents.assign(self.chat, role, AGY, self.workspace, "Make it", write=True)
+        self.assertEqual(self.calls, [])
+
+    def test_chief_on_another_tool_gets_the_rules_only_with_a_listener(self):
+        rules = agy_hook.media_rules()
+        self.ask()
+        self.assertNotIn(rules, self.prompts("chief")[0])
+        self.ask(roles={**ROLES, "sound_engineer": AGY})
+        self.assertIn(rules, self.prompts("chief")[1])
 
 
 class KeepingASession(ChatCase):
