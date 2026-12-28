@@ -82,6 +82,13 @@ class Listeners(ChatCase):
                 self.assertIn(words, first)
                 self.assertNotIn(words, again)
 
+    def test_roles_that_read_code_are_asked_once_to_read_little(self):
+        for role in ("reasoning", "execution", "debugging", "testing", "research"):
+            with self.subTest(role=role):
+                agents.send(self.chat, role, AGY, self.workspace, "Look")
+                agents.send(self.chat, role, AGY, self.workspace, "Again")
+                self.assertEqual([agents.READ_LITTLE in prompt for prompt in self.prompts(role)], [role != "research", False])
+
     def test_a_message_that_may_write_is_refused(self):
         for role in ("sound_engineer", "video_engineer"):
             with self.subTest(role=role), self.assertRaisesRegex(ValueError, "dosya değiştirmez"):
