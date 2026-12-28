@@ -54,6 +54,13 @@ ROLE_NEEDS = {
                       "Gördüğünü veya duyduğunu ölçülmüş gibi yazma. Dosyayı açamıyorsan bunu bildir; koddan veya "
                       "dosya adından tahmin etme.",
 }
+# Where a role needs other words on a provider.
+PROVIDER_NEEDS = {
+    ("codex", "sound_engineer"): " Ses dosyası mesaja ek olarak gelir: onu gerçekten dinle. Komut çalıştırma ve "
+                                 "dosyayı bir programla inceleme. Her bulguyu saniyesi, ne duyduğun ve önerdiğin "
+                                 "düzeltmeyle yaz. Duyduğunu ölçülmüş gibi yazma. Sana ses gelmediyse veya içeriği "
+                                 "çıkarıldıysa tahmin etme, bunu bildir.",
+}
 AGENT_OPENING = """Orchestra'da {role} rolündesin: bir Chief'in alt ajanısın ve yalnızca ona yanıt verirsin. \
 İşi kendin yap, başka ajan başlatma. Bu oturum açık kalır; sonraki mesajlar düzeltme veya yeni iş olabilir. \
 Yanıtına sonucu, kanıtını (dosya:satır, çalıştırdığın komut ve çıktısı) ve yapamadığın kısmı kısaca yaz. \
@@ -248,6 +255,7 @@ def send(chat, role, selection, workspace, message, *, opening=AGENT_OPENING, fa
     The opening goes out with the first message only, a fact in it also when it has changed.
     """
     facts = {"permission": PERMISSION[write], **(facts or {})}
+    asked = message  # Without the opening and the messages that were missed.
     agent = {"provider": selection["provider"], "model": selection["model"]}
     last = " ".join(message.split())[:LAST_CHARS]
     with _turn(chat / f"{session_name or role}.json") as handle:
@@ -262,7 +270,8 @@ def send(chat, role, selection, workspace, message, *, opening=AGENT_OPENING, fa
         session = Session(saved["session"], counted=saved.get("counted"))
         message, taken = missed.ahead(agent, folder, message) if missed else (message, [])
         if saved["facts"] is None:
-            message = opening.format(role=role, needs=ROLE_NEEDS.get(role, ""), rules=chief_rules(), **facts) + message
+            needs = PROVIDER_NEEDS.get((selection["provider"], role), ROLE_NEEDS.get(role, ""))
+            message = opening.format(role=role, needs=needs, rules=chief_rules(), **facts) + message
         else:
             message = "\n\n".join([*(fact for name, fact in facts.items() if saved["facts"].get(name) != fact), message])
         _progress(f"{role} çalışıyor ({agent_name(selection)}, {'aynı oturum' if session.id else 'yeni oturum'})")
@@ -271,7 +280,7 @@ def send(chat, role, selection, workspace, message, *, opening=AGENT_OPENING, fa
         try:
             with live.status(folder, chat=chat.parent.name, role=role, selection=selection, write=write) as status:
                 session.seen = status.seen
-                answer = run_task({**selection, "role": role, "write": write}, folder, message, session)
+                answer = run_task({**selection, "role": role, "write": write, "asked": asked}, folder, message, session)
             saved["facts"] = facts if session.id else None  # Without an id the next message starts over.
         except RuntimeError as error:
             hint = " Oturum artık açılmıyorsa --new ile yenisini başlat." if saved["session"] else ""

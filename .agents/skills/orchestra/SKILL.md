@@ -17,7 +17,7 @@ Work with the models that the user has assigned to roles across **Codex**, **Ant
 | `research` | Finding, checking, and synthesizing sources |
 | `image_generation` | Creating or editing images with an image-generation tool |
 | `computer_use` | Optional role for work in an interactive interface (Codex or Antigravity) |
-| `sound_engineer` | Listens to sound that another role has made and reports findings with their times (a Gemini model on Antigravity) |
+| `sound_engineer` | Listens to sound that another role has made and reports findings with their times (a Gemini model on Antigravity, or a Codex model that can hear) |
 | `video_engineer` | Watches video that another role has made and reports findings with their times (a Gemini model on Antigravity) |
 
 ## Chief and Subagents
@@ -50,7 +50,7 @@ Use `computer_use` only when the selected provider session (Codex or Antigravity
 
 ## Sound and Video
 
-`sound_engineer` and `video_engineer` produce nothing. Codex and Claude Code cannot listen to audio, so after a role has made sound or video, send the file's path, how it should be, and whether the video has sound, without `--write`. Give each finding with its time to the role that makes the file, then have the same session check the new version. A finding is an impression and its small details can be wrong, so have the producing role measure what can be measured, such as a count of clicks, a level, or a duration, before it changes anything. Only Gemini models on Antigravity take these roles, and the file goes to Google.
+`sound_engineer` and `video_engineer` produce nothing. Most models cannot listen to audio, so after a role has made sound or video, send the file's path, how it should be, and whether the video has sound, without `--write`. Give each finding with its time to the role that makes the file, then have the same session check the new version. A finding is an impression and its small details can be wrong, so have the producing role measure what can be measured, such as a count of clicks, a level, or a duration, before it changes anything. Video needs a Gemini model on Antigravity. Sound needs such a model or a Codex model that can hear, today only `gpt-6.3-astra`. Gemini sends the file to Google, Codex sends it to OpenAI. A Codex listener takes `wav`, `mp3`, `m4a`, `webm`, and `ogg` files of up to 39 MB; write the path in the message. To let it listen beside Gemini: `orchestra roles set sound_engineer codex gpt-6.3-astra --partner --host TOOL`.
 
 ## Independent Profiles
 
@@ -60,7 +60,7 @@ Codex, Antigravity, and Claude Code keep **independent** Orchestra profiles, so 
 - **In Antigravity (`agy`):** Orchestra is **off by default**. Manage its profile with the checkout's `orchestra roles` CLI (`show`, `set`, `unset`, `pause`, `resume`, `clear`), resolved from this skill's real path. The hook that `orchestra hook install` registers puts the Chief in charge from the next message on. The chat itself is the Chief only while it runs the Chief's model, which the user selects with `/model` before activating the roles.
 - **In Claude Code:** Orchestra is **off by default** too. Its profile is `~/.orchestra/claude-orchestra.json`. Use the same `orchestra roles` commands with `--host claude`; `orchestra hook install --host claude` registers the hook. As in Antigravity, the chat is the Chief only while it runs the Chief's model or no Chief is assigned.
 
-OpenCode is restricted to `execution` and does not accept an effort. Claude takes every role except `image_generation`, `computer_use`, `sound_engineer`, and `video_engineer`. Codex takes every role except `sound_engineer` and `video_engineer`, and on Antigravity these two take only Gemini models.
+OpenCode is restricted to `execution` and does not accept an effort. Claude takes every role except `image_generation`, `computer_use`, `sound_engineer`, and `video_engineer`. Codex takes every role except `video_engineer`, and `sound_engineer` only with a model that can hear. On Antigravity, `sound_engineer` and `video_engineer` take only Gemini models.
 
 ## Auto-Disable on `/model` (Every Tool)
 

@@ -3,10 +3,12 @@
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
+from functools import partial
 from itertools import islice
 import json
 import os
 from pathlib import Path
+import queue
 import re
 import shutil
 import subprocess
@@ -43,6 +45,13 @@ _SESSION_KEYS = {"codex": "thread_id", "agy": "conversation_id", "opencode": "se
 CLAUDE_MODELS = ("fable", "opus", "sonnet", "haiku")
 CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 _CLAUDE_COMMAND_TIMEOUT = 30 * 60 * 1000
+SERVER_EXIT_TIMEOUT = 10  # For the app server of Codex to save the thread after its input has ended.
+SOUND_BYTES = 39_000_000  # OpenAI takes 50 MiB per sound in base64. A larger one stays in the thread and ends it.
+# The files that Codex takes as audio, and other sound files that it cannot open.
+_SOUNDS, _OTHER_SOUNDS = ("wav", "mp3", "m4a", "webm", "ogg"), ("aiff", "aif", "flac")
+_SOUND_END = re.compile(rf"\.({'|'.join(_SOUNDS + _OTHER_SOUNDS)})(?![\w-]|\.\w)", re.I)
+_NAME_STARTS = "\"'`’‘“”«»()[]{}<>=:,;*|"  # A file name in a message can start after one of these or a space.
+_QUOTES = {'"': '"', "'": "'", "`": "`", "’": "‘’", "”": "“”", "»": "«"}  # The marks that open a closing one.
 
 
 @dataclass
@@ -157,7 +166,9 @@ def _invoke(
     timeout: float = TASK_TIMEOUT,
     env: dict[str, str] | None = None,
     session: Session | None = None,
+    talk: Callable | None = None,
 ) -> subprocess.CompletedProcess[str]:
+    """Run a tool to its end. `talk` holds a conversation with it instead, with the arguments of _follow()."""
     command = Path(args[0]).stem  # On Windows the name ends in .exe or .cmd.
     seen = session and session.seen
     stdout, threads, output, errors = "", [], [], []
@@ -172,7 +183,7 @@ def _invoke(
             # second one Claude Code sends usage statistics after its answer, and the answer waits for that.
             env={**os.environ, **(env or {}), "ORCHESTRA_TASK": "1",
                  **({"DISABLE_TELEMETRY": "1"} if command == "claude" else {})},
-            stdin=subprocess.DEVNULL if prompt is None else subprocess.PIPE,
+            stdin=subprocess.DEVNULL if prompt is None and not talk else subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             encoding="utf-8",
@@ -182,14 +193,17 @@ def _invoke(
             try:
                 if _cancelled:
                     raise RuntimeError(stopped)
-                if seen:
-                    _follow(process, prompt, seen, timeout, threads, output, errors)
+                if talk or seen:
+                    if talk:
+                        talk(process, seen, timeout, threads, output, errors)
+                    else:
+                        _follow(process, prompt, seen, timeout, threads, output, errors)
                     stdout, stderr = "".join(output), "".join(errors)
                 else:
                     stdout, stderr = process.communicate(prompt, timeout=timeout)
             except BaseException:
                 process.stop()
-                if seen:
+                if talk or seen:
                     _abandon(process, threads)
                     stdout = "".join(output)
                 else:
@@ -273,7 +287,9 @@ def _visible_codex_models(catalogue: object) -> list[dict]:
                 level["effort"] for level in levels
                 if isinstance(level, dict) and isinstance(level.get("effort"), str)
             ]
-        rows.append({"model": slug, "efforts": efforts})
+        modalities = model.get("input_modalities")
+        hears = isinstance(modalities, list) and "audio" in modalities
+        rows.append({"model": slug, "efforts": efforts, **({"audio": True} if hears else {})})
     return rows
 
 
@@ -505,7 +521,167 @@ def _used_ui(events: str) -> bool:
     return False
 
 
+def _sound_files(text: str, workspace: Path) -> tuple[list[str], list[str], list[str]]:
+    """The sound files that a message names: those that Codex takes, those that do not exist, and other formats."""
+    found, missing, other = [], [], []
+    for line in text.splitlines():
+        for end in _SOUND_END.finditer(line):
+            starts = (start for start in range(end.start()) if not line[start].isspace()
+                      and (not start or line[start - 1].isspace() or line[start - 1] in _NAME_STARTS))
+            # The longest name that exists, so that one with spaces wins over its last word.
+            path = next((path for start in starts
+                         if os.path.isfile(path := os.path.join(workspace, os.path.expanduser(line[start:end.end()])))), None)
+            if path:
+                path = os.path.abspath(path)
+                files = found if end[1].lower() in _SOUNDS else other
+                if not any(os.path.samefile(path, known) for known in files):
+                    files.append(path)
+                continue
+            before, after = line[:end.start()], line[end.end():end.end() + 1]
+            quote = max((before.rfind(mark) for mark in _QUOTES.get(after, "")), default=-1)
+            name = (before[quote + 1:] if quote >= 0 else re.split(rf"[\s{re.escape(_NAME_STARTS)}]", before)[-1]) + end[0]
+            # A lone ending, a pattern and a link name no file.
+            if name != end[0] and not re.search(r"[*?]|://", line[:end.end()].split()[-1]) and name not in missing:
+                missing.append(name)
+    return found, missing, other
+
+
+def _listen(requests: tuple, process: system.Program, seen: Callable | None, timeout: float,
+            threads: list[tuple], output: list[str], errors: list[str]) -> None:
+    """Send one message through the app server of Codex, which takes sound, unlike `codex exec`.
+
+    Its notifications arrive in `output` as the events of `codex exec --json`. `requests` are the parameters
+    of the thread and of the turn.
+    """
+    thread, turn = requests
+    incoming, outgoing = queue.Queue(), queue.Queue()
+
+    def read():
+        for line in process.stdout:
+            incoming.put(line)
+        incoming.put(None)
+
+    def write():  # A thread of its own, so that a server that does not read cannot outlast the timeout.
+        with suppress(OSError):
+            try:
+                while message := outgoing.get():
+                    process.stdin.write(json.dumps(message) + "\n")
+                    process.stdin.flush()
+            finally:
+                process.stdin.close()
+
+    def emit(kind, **fields):
+        event = {"type": kind, **fields}
+        output.append(json.dumps(event) + "\n")
+        if seen:
+            with suppress(Exception):  # Watching must never break the work.
+                seen(event)
+
+    for name, target in (("stdout", read), ("stderr", lambda: errors.extend(process.stderr)), ("stdin", write)):
+        threads.append((name, threading.Thread(target=target, daemon=True)))
+        threads[-1][1].start()
+    deadline = time.monotonic() + timeout
+    own, usage = None, None
+    outgoing.put({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "orchestra", "version": "1"}}})
+    try:
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise subprocess.TimeoutExpired(process.args, timeout)
+            try:
+                line = incoming.get(timeout=min(0.5, left))  # Nothing can interrupt a long wait on Windows.
+            except queue.Empty:
+                continue
+            if line is None:
+                break
+            message = next(_json_events(line), {})
+            method, params = message.get("method"), message.get("params") or {}
+            if method and "id" in message:  # The server asks for something, and nobody is here to answer.
+                outgoing.put({"id": message["id"], "error": {"code": -32601, "message": "Orchestra cannot answer this."}})
+            elif "error" in message and not method:
+                emit("error", error=message["error"])
+                break
+            elif message.get("id") == 1:
+                outgoing.put({"method": "initialized"})
+                method = "thread/resume" if "threadId" in thread else "thread/start"
+                outgoing.put({"id": 2, "method": method, "params": thread})
+            elif message.get("id") == 2:
+                own = message["result"]["thread"]["id"]
+                emit("thread.started", thread_id=own)
+                outgoing.put({"id": 3, "method": "turn/start", "params": {**turn, "threadId": own}})
+            elif not own or params.get("threadId") != own:  # A subagent has a thread and a turn of its own.
+                continue
+            elif method in ("item/started", "item/completed"):
+                item = params["item"]
+                kind = re.sub("[A-Z]", lambda letter: "_" + letter[0].lower(), item["type"])
+                emit(method.replace("/", "."), item={**item, "type": kind})
+            elif method == "thread/tokenUsage/updated":
+                total = params["tokenUsage"]["total"]
+                usage = {"input_tokens": total["inputTokens"], "cached_input_tokens": total["cachedInputTokens"],
+                         "output_tokens": total["outputTokens"]}
+            elif method == "error" and not params.get("willRetry"):
+                emit("error", error=params["error"])
+            elif method == "turn/completed":
+                status = params["turn"]["status"]
+                if status == "completed":
+                    emit("turn.completed", usage=usage)
+                else:
+                    emit("turn.failed", error=params["turn"].get("error") or {"message": status})
+                break
+    except BaseException:
+        process.stop()  # Before its input ends: a server that leaves by itself would leave its programs behind.
+        raise
+    finally:
+        outgoing.put(None)
+    with suppress(subprocess.TimeoutExpired):
+        process.wait(max(0, min(SERVER_EXIT_TIMEOUT, deadline - time.monotonic())))
+    if process.poll() is None:
+        process.stop()
+    _abandon(process, threads)
+
+
+def _run_codex_listener(task: dict, workspace: Path, prompt: str, session: Session) -> str:
+    """_run_codex() for a message about sound. The files that the message names go along as audio."""
+    named, missing, other = _sound_files(task.get("asked", prompt), workspace)  # What this message itself names.
+    large = [path for path in named if os.path.getsize(path) > SOUND_BYTES]
+    # With what this model has missed, so it gets those files too.
+    files = [path for path in _sound_files(prompt, workspace)[0] if os.path.getsize(path) <= SOUND_BYTES]
+    if missing:
+        raise RuntimeError(f"Ses dosyası bulunamadı: {', '.join(missing)}")
+    if other and not named:
+        raise RuntimeError(f"Codex bu ses biçimini açamıyor: {', '.join(other)}. "
+                           "Dosyayı wav, mp3, m4a, webm veya ogg olarak ver.")
+    if large:
+        raise RuntimeError(f"Codex en çok {SOUND_BYTES // 1_000_000} MB'lık ses alıyor: {', '.join(large)}. "
+                           "Dosyayı mp3 veya m4a olarak ya da bölüm bölüm ver.")
+    if not files and not session.id:
+        raise RuntimeError("Dinlenecek ses dosyası yok. Mesajda bir wav, mp3, m4a, webm veya ogg dosyasının yolunu yaz.")
+    thread = {"model": task["model"], "cwd": str(workspace), "sandbox": "read-only", "approvalPolicy": "never"}
+    resumed = bool(session.id)
+    if resumed:
+        thread["threadId"] = session.id
+    turn = {"input": [{"type": "text", "text": prompt}, *({"type": "localAudio", "path": path} for path in files)]}
+    if task.get("effort"):
+        turn["effort"] = task["effort"]
+    # Without the last two Codex may hand the listening to a subagent, which does not get the sound.
+    args = [_executable("codex"), "app-server", "-c", "analytics.enabled=false",
+            "--disable", "multi_agent", "--disable", "multi_agent_v2"]
+    result = _invoke(args, cwd=workspace, talk=partial(_listen, (thread, turn)), **_session_options(session))
+    _count_codex(session, result.stdout, resumed)
+    events = list(_json_events(result.stdout))
+    if not any(event.get("type") == "turn.completed" for event in events):
+        result.returncode = result.returncode or 1
+        raise _process_error(result, _codex_error(result.stdout))
+    answers = [event["item"].get("text", "") for event in events
+               if event.get("type") == "item.completed" and event["item"]["type"] == "agent_message"]
+    if not answers or not answers[-1].strip():
+        raise RuntimeError("Codex boş sonuç döndürdü.")
+    return answers[-1].strip()
+
+
 def _run_codex(task: dict, workspace: Path, prompt: str, session: Session | None = None) -> str:
+    if task.get("role") == "sound_engineer" and session:
+        return _run_codex_listener(task, workspace, prompt, session)
     with tempfile.TemporaryDirectory(prefix="orchestra-codex-") as temporary:
         final_message = Path(temporary) / "response.txt"
         sandbox = "workspace-write" if task.get("write", False) else "read-only"

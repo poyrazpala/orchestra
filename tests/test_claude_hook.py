@@ -93,6 +93,15 @@ class Chief(HookCase):
         self.assign(video_engineer=GEMINI)
         self.assertIn(rules, self.say())
 
+    def test_codex_listener_is_read_without_starting_codex(self):
+        catalogue = self.home / "models_cache.json"
+        catalogue.write_text(json.dumps({"models": [{"slug": "hears", "visibility": "list", "input_modalities": ["audio"]}]}))
+        self.env["CODEX_HOME"] = str(self.home)
+        self.assign(sound_engineer={"provider": "codex", "model": "hears"})
+        catalogue.unlink()  # A hook that asked now would start the stand-in of codex, which fails the run.
+        self.open()
+        self.assertIn("- sound_engineer: codex hears", self.say())
+
     def test_chat_without_a_chief_leads_with_its_own_model(self):
         self.assign(testing=GEMINI)
         self.open("claude-haiku-5-5")

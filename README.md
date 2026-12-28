@@ -149,7 +149,7 @@ Whether agents may work without a question is your decision, so Orchestra never 
 
 ### Sound and Video
 
-Codex and Claude Code cannot listen to audio. Two roles do it for them: `sound_engineer` listens to sound, and `video_engineer` watches video. They produce nothing.
+Most models cannot listen to audio. Two roles do it for them: `sound_engineer` listens to sound, and `video_engineer` watches video. They produce nothing.
 
 1. A role makes the file with code.
 2. The Chief has a listener check it, with the path, how it should be, and whether the video has sound.
@@ -157,13 +157,17 @@ Codex and Claude Code cannot listen to audio. Two roles do it for them: `sound_e
 
 ```sh
 ./orchestra roles set sound_engineer antigravity gemini-4-neon-high --host claude
+./orchestra roles set sound_engineer codex gpt-6.3-astra --partner --host claude
 ```
 
-- Only Gemini models on Antigravity can open these files. Every other provider and model is refused, and so is `--write`.
-- The file is sent to Google.
+The second command is optional. It lets a Codex model listen beside Gemini, and you get both answers. A Codex model can also be the main or the [fallback model](#the-chief-and-its-subagents) of `sound_engineer` in the Claude Code and Antigravity profiles. The `/orchestra` panel in Codex offers only Gemini for this role.
+
+- Video needs a Gemini model on Antigravity. Sound needs a Gemini model on Antigravity or a Codex model that can hear. Today that is only `gpt-6.3-astra`. Other providers and models are refused, and so is `--write`.
+- Gemini sends the file to Google. Codex sends it to OpenAI.
+- Codex takes `wav`, `mp3`, `m4a`, `webm`, and `ogg` files of up to 39 MB. A longer `wav` has to become an `mp3` or `m4a` first. Write the path in the message. The first message to a Codex listener needs one.
 - A finding is an impression, and small details can be wrong, such as a count of four clicks where there are three. Have the producing role measure what can be measured before it changes anything.
 - A video without a sound track can only be watched. Asking for its sound ends the turn with an error, so say in the message whether it has sound.
-- In a task plan, list the file in `files`. An earlier task may make it, if the listening task depends on that task.
+- In a task plan, list the file in `files`. An earlier task may make it, if the listening task depends on that task. Plans need Antigravity for both roles.
 
 ### Persistent Role Models & Provider Scope
 
@@ -171,7 +175,7 @@ Choose a role, then pick a provider, model, and effort level. Model catalogs are
 
 | Provider | CLI | Supported Roles | Notes |
 | --- | --- | --- | --- |
-| **Codex CLI** (`codex`) | `codex exec` | All except `sound_engineer` and `video_engineer` | Supports read-only and workspace-write tasks plus effort selection |
+| **Codex CLI** (`codex`) | `codex exec`; `codex app-server` for `sound_engineer` | All except `video_engineer`; `sound_engineer` only with a model that can hear | Supports read-only and workspace-write tasks plus effort selection |
 | **Antigravity CLI** (`agy`) | `agy -p` | All roles; `sound_engineer` and `video_engineer` only with a Gemini model | Read-only tasks use isolated plan mode. Explicit write tasks use auto mode inside the workspace sandbox. |
 | **OpenCode CLI** (`opencode`) | `opencode run --standalone` | `execution` only | Lists models from `opencode models` with no effort prompt. Write tasks use `--auto`; other tasks run under an agent that can only read. |
 | **Claude Code** (`claude`) | `claude -p` | All except `image_generation`, `computer_use`, `sound_engineer`, and `video_engineer` | Runs in restricted mode without your hooks, plugins, and MCP servers. Read-only tasks can only read and search the project. Write tasks run commands in Claude Code's sandbox: no network, no writes outside the project or to `.git`. Only `research` may open web pages. |
@@ -469,7 +473,7 @@ The commands used to be `orkestra` and `codex-orchestra`, and the data was in `~
 - `effort`: optional reasoning effort supported by the selected provider and model (not supported for `opencode`; optional for Antigravity models whose display name already pins an effort).
 - `write`: set `true` for tasks that edit workspace files (supported by all providers; write tasks run exclusively without concurrent siblings). Antigravity writes run in `auto` mode with `--sandbox` from the workspace. Its user and sandbox permission rules still apply.
 - `files`: Antigravity-only list of workspace-relative files copied into an isolated temporary directory for read-only review. Do not use it with `write: true`. The files must exist, except that a `sound_engineer` or `video_engineer` task may list a file that a write task before it makes.
-- `role`: optional task role tag (`reasoning`, `execution`, `debugging`, `testing`, `research`, `image_generation`, `computer_use`, `sound_engineer`, `video_engineer`). Tasks using `opencode` with a `role` must use `execution`, and `claude` cannot take `image_generation` or `computer_use`. `sound_engineer` and `video_engineer` need `antigravity` with a Gemini model and at least one entry in `files`, and cannot have `write: true`. The supervisor is configured separately in the plan's top-level `chief` field.
+- `role`: optional task role tag (`reasoning`, `execution`, `debugging`, `testing`, `research`, `image_generation`, `computer_use`, `sound_engineer`, `video_engineer`). Tasks using `opencode` with a `role` must use `execution`, and `claude` cannot take `image_generation` or `computer_use`. In a plan, `sound_engineer` and `video_engineer` need `antigravity` with a Gemini model and at least one entry in `files`, and cannot have `write: true`. The supervisor is configured separately in the plan's top-level `chief` field.
 
 A `computer_use` task can use Codex or Antigravity: Codex requires a successful call to the `cua_repl` MCP `js` tool and a verified `UI_OK` result, while Antigravity requires a `UI_OK` result verified in an interactive UI tool.
 

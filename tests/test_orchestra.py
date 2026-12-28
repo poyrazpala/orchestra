@@ -527,9 +527,29 @@ class TerminalFlow(TerminalCase):
                 self.save([{"id": "a", "provider": "claude", "model": "opus", "role": role, "prompt": "p"}])
                 self.assertIn("a için Claude kullanılamaz", self.invoke("run", str(self.plan), "--dry-run").stderr)
 
+    def test_sound_engineer_takes_a_codex_model_that_hears(self):
+        self.env["ORCHESTRA_HOME"] = str(self.workspace / "orchestra-home")
+        self.env["CODEX_HOME"] = str(self.workspace)
+        (self.workspace / "models_cache.json").write_text(json.dumps({"models": [
+            {"slug": "hears", "visibility": "list", "input_modalities": ["text", "audio"]},
+            {"slug": "deaf", "visibility": "list", "input_modalities": ["text"]}]}), encoding="utf-8")
+        for extra in ((), ("--fallback",), ("--partner",)):
+            with self.subTest(extra=extra):
+                refused = self.invoke("roles", "set", "sound_engineer", "codex", "deaf", *extra, "--host", "claude")
+                self.assertEqual(refused.returncode, 2, refused.stdout)
+                self.assertIn("Sesi duyan Codex modelleri: hears.", refused.stderr)
+                self.assertIn("Antigravity gerekli",
+                              self.invoke("roles", "set", "video_engineer", "codex", "hears", *extra).stderr)
+        for arguments in (("hears", "--host", "claude"), ("hears", "--partner", "--host", "antigravity")):
+            result = self.invoke("roles", "set", "sound_engineer", "codex", *arguments)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.save([{"id": "a", "provider": "codex", "model": "hears", "role": "sound_engineer", "prompt": "p",
+                    "files": ["out.wav"]}])
+        self.assertIn("a için Antigravity gerekli: görev planında", self.invoke("run", str(self.plan), "--dry-run").stderr)
+
     def test_listening_roles_take_only_gemini_models_on_antigravity(self):
         self.env["ORCHESTRA_HOME"] = str(self.workspace / "orchestra-home")
-        refused = (("codex", "gpt-a", "Antigravity gerekli"), ("claude", "opus", "Antigravity gerekli"),
+        refused = (("claude", "opus", "Antigravity gerekli"),
                    ("opencode", "opencode/big-pickle", "OpenCode"),
                    ("antigravity", "claude-opus-5-5-low", "bir Gemini modeli gerekli"),
                    ("antigravity", "Claude Opus 5.5 (Low)", "bir Gemini modeli gerekli"),

@@ -69,15 +69,33 @@ def validate_model(selection, label):
         require(selection["effort"] in efforts, f"{label} için effort geçersiz.")
 
 
-def check_role(provider, role, model, label):
-    """Whether the tool of the provider, and the model if it is chosen already, can do the work of the role."""
+def check_role(provider, role, model, label, plan=False):
+    """Whether the tool of the provider, and the model if it is chosen already, can do the work of the role.
+
+    Whether a Codex model hears is left to require_hearing(), because this runs in a hook at every message.
+    """
     require(provider != "claude" or role not in ("image_generation", "computer_use"),
             f"{label} için Claude kullanılamaz. Burada görsel üretme ve arayüz aracı yok.")
-    if role in MEDIA_ROLES:
-        require(provider == "antigravity",
-                f"{label} için Antigravity gerekli: ses ve videoyu yalnız agy'deki Gemini modelleri açabiliyor.")
+    if role in MEDIA_ROLES and not (role == "sound_engineer" and provider == "codex" and not plan):
+        reason = ("görev planında incelenecek dosyayı yalnız agy alabiliyor (files)" if plan
+                  else "ses ve videoyu agy'deki Gemini modelleri açabiliyor" if role == "video_engineer"
+                  else "sesi yalnız agy'deki Gemini modelleri veya sesi duyan bir Codex modeli açabiliyor")
+        require(provider == "antigravity", f"{label} için Antigravity gerekli: {reason}.")
         require(str(model or "").lower().startswith("gemini"),
                 f"{label} için bir Gemini modeli gerekli: agy'deki diğer modeller ses ve video açamıyor.")
+
+
+def require_hearing(role, selection):
+    """Refuse a Codex model for sound_engineer that the catalogue of Codex lists without audio."""
+    if role != "sound_engineer" or selection["provider"] != "codex":
+        return
+    options = model_options("codex")
+    chosen = next((option for option in options if option["model"] == selection["model"]), None)
+    hearing = ", ".join(option["model"] for option in options if option.get("audio"))
+    require(not chosen or chosen.get("audio"),
+            f"{role} rolü için {selection['model']} sesi duyamıyor. " +
+            (f"Sesi duyan Codex modelleri: {hearing}." if hearing else
+             "Codex kataloğunda sesi duyan model yok, Codex'i güncelle."))
 
 
 def role_name(value):
@@ -217,6 +235,7 @@ def handle_second_model_command(args, host):
         if args.effort:
             selection["effort"] = args.effort
         validate_role_models({args.role: selection})
+        require_hearing(args.role, selection)
         main = state["roles"].get(args.role)
         same = "Eş iki yanıt içindir" if args.partner else "Kota aynıdır"
         require(not main or fallback.model_name(selection) != fallback.model_name(main),
@@ -252,6 +271,7 @@ def handle_roles_command(args):
         if args.effort:
             selection["effort"] = args.effort
         validate_role_models({args.role: selection})
+        require_hearing(args.role, selection)
         state["roles"][args.role] = selection
         state["active"] = True
         state["paused_by"] = None
@@ -356,6 +376,12 @@ def validate(data, plan_path):
         require(text_field(task.get("prompt")), f"{task_id} için görev açıklaması gerekli.")
         require(string_list(task.get("depends_on", [])), f"{task_id} için depends_on bir liste olmalı.")
         require(type(task.get("write", False)) is bool, f"{task_id} için write true veya false olmalı.")
+        if task["provider"] == "opencode" and "role" in task:
+            require(
+                task["role"] == "execution",
+                f"{task_id} için OpenCode yalnızca execution rolünde kullanılabilir.",
+            )
+        check_role(task["provider"], role, task["model"], task_id, plan=True)
         files = task.get("files", [])
         require(string_list(files), f"{task_id} için files bir liste olmalı.")
         if task["provider"] == "antigravity":
@@ -363,12 +389,6 @@ def validate(data, plan_path):
                     f"{task_id} için Antigravity yazma görevlerinde files kullanılamaz.")
         else:
             require(not files, f"{task_id} için files alanı Antigravity görevlerine ait.")
-        if task["provider"] == "opencode" and "role" in task:
-            require(
-                task["role"] == "execution",
-                f"{task_id} için OpenCode yalnızca execution rolünde kullanılabilir.",
-            )
-        check_role(task["provider"], role, task["model"], task_id)
         if role in MEDIA_ROLES:
             require(not task.get("write"), f"{task_id} için write false olmalı: {role} dinler veya izler, dosya değiştirmez.")
             require(files, f"{task_id} için incelenecek dosyayı files alanına yaz.")  # It sees nothing else.
@@ -544,11 +564,11 @@ def configure(tasks):
             provider != "opencode" or task.get("role", "execution") == "execution",
             f"{task['id']} için OpenCode yalnızca execution rolünde kullanılabilir.",
         )
-        check_role(provider, task.get("role"), None, task["id"])
+        check_role(provider, task.get("role"), None, task["id"], plan=True)
         default = task["model"] if provider == old_provider else ""
         model = input(f"Model kimliği{f' [{default}]' if default else ''} ").strip() or default
         require(model, f"{task['id']} için model kimliği gerekli.")
-        check_role(provider, task.get("role"), model, task["id"])
+        check_role(provider, task.get("role"), model, task["id"], plan=True)
         if provider == "antigravity" and task.get("write"):
             confirmed = input(
                 f"{task['id']} için Antigravity çalışma alanında dosya düzenleyip sandbox içindeki güvenli komutları çalıştırabilir. Onaylıyor musun? (evet/hayır) "
